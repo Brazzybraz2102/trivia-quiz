@@ -1,0 +1,11 @@
+{
+  "name": "nextbox-browser-tests",
+  "private": true,
+  "description": "The browser tests for Next Box's web app (tests/browser). The app itself needs no node: see pyproject.toml.",
+  "scripts": {
+    "test": "playwright test -c tests/browser/playwright.config.js"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

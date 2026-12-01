@@ -64,7 +64,16 @@ DATABASE_URL=postgresql://... .venv/bin/python -m pytest -q   # same suite on Po
 .venv/bin/nextbox --dry-run today      # PNG path printed; open it
 .venv/bin/nextbox status
 systemctl --user restart nextbox       # after code changes, if the service is installed
+scripts/browser-tests.sh               # the web app in a real headless Chromium (tests/browser, node Playwright), previews only
+scripts/check.sh                       # all of the above tests in one go: run it before a commit (CI runs the same)
 ```
+Browser tests (`tests/browser/*.spec.js`, run by `scripts/browser-tests.sh`): a throwaway Next Box from
+`tests/browser/serve.py` (temp data folder, `NEXTBOX_DRY_RUN=1`, no printer, no AI key, its own accounts in
+`accounts.json`), and `helpers.js` fails any test whose page asks for anything off that server. They cover the
+screens people use every day (sign-in, My list, Print previews, Journal, Settings); a change to a screen's ids or
+words in `web/index.html`/`web/app.js` must keep them green, and `server.py`/`app.js` are restructured only behind
+them. `tests/test_browser_suite.py` pins their safety rules from the Python side. Never run `playwright install`
+in a test or script; the runner only says how.
 
 Layout: `nextbox/render.py`. Print paths: `nextbox/jobs.py`, which the CLI and the server share.
 Read-back: `nextbox/scan.py`. Connections: `nextbox/connections.py` + `nextbox/vault.py`.

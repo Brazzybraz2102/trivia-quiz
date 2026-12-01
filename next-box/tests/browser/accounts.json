@@ -1,0 +1,6 @@
+{
+  "_": "The accounts tests/browser/serve.py makes in its throwaway Next Box, and the specs sign in with. Test-only words, not secrets.",
+  "boss": {"password": "boss browser password", "role": "superadmin", "fresh": false},
+  "sam": {"password": "sam browser password", "role": "user", "fresh": false},
+  "newbie": {"password": "newbie browser password", "role": "user", "fresh": true}
+}
