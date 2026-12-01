@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import random
@@ -15,6 +16,7 @@ import shutil
 import sqlite3
 import subprocess
 import time
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -388,33 +390,170 @@ def schema(data_dir: Path, table: str, practice: bool = False) -> str:
     return "\n".join(lines)
 
 
-def backup(data_dir: Path) -> Path:
-    """Copy the database safely, even while the server is running: SQLite's online backup, or
-    pg_dump (a plain .sql file you can read and restore with psql) for PostgreSQL."""
+# --- backups ---------------------------------------------------------------------------------------
+BACKUP_NAMES = re.compile(r"^nextbox-(\d{8}-\d{6})(?:-(\d+))?\.(db|sql)$")  # what `nextbox db backup` makes, and nothing else
+PG_DUMP_DONE = "-- PostgreSQL database dump complete"
+BACKUP_KEEP = 14  # the daily timer (scripts/install.sh) keeps this many copies
+
+
+@dataclass
+class Backup:
+    """One checked copy of the database, and what `nextbox db backup` says about it."""
+    path: Path
+    tables: int
+    rows: int
+    removed: list[Path] = field(default_factory=list)
+    kept: int = 0
+
+    def words(self) -> list[str]:
+        out = [f"Saved {self.path}",
+               f"Checked: {self.tables} tables, {self.rows:,} rows, the same as the database."]
+        if self.kept:
+            gone = len(self.removed)
+            out.append(f"Kept the newest {self.kept} {'copy' if self.kept == 1 else 'copies'}" + (
+                f" and removed {gone} older {'one' if gone == 1 else 'ones'}." if gone else "; nothing older to remove."))
+        return out
+
+
+def backup(data_dir: Path, keep: int | None = None) -> Backup:
+    """Copy the database safely, even while the server is running, and check the copy before saying so:
+    SQLite's online backup (then PRAGMA integrity_check, and every table's row count against the database as it
+    was at that moment), or pg_dump for PostgreSQL (a plain .sql file you can read and restore with psql; checked
+    for its completion line and every table). A copy that fails its check is deleted and an error raised, so a
+    bad backup is never left looking like a good one. `keep`: afterwards, keep only the newest `keep` copies in
+    backups/ (this one included). Only files named like the ones this makes are ever removed: what a move set
+    aside (before-move-*/) and anything a person put there stays."""
+    if keep is not None and keep < 1:
+        raise ValueError("--keep needs a number of copies to keep, 1 or more")
     url = db.url_for(data_dir)
+    src = None if is_postgres(url) else Path(url.removeprefix("sqlite:///"))
+    if src is not None and not src.exists():
+        raise RuntimeError(f"there's no database at {src} yet (Next Box hasn't run here), so there's nothing to copy")
     dest_dir = Path(data_dir) / "backups"
     dest_dir.mkdir(exist_ok=True)
-    if is_postgres(url):
-        if not shutil.which("pg_dump"):
-            raise RuntimeError("pg_dump isn't installed (sudo apt install postgresql-client)")
-        u = make_url(url)
-        dest = dest_dir / f"nextbox-{datetime.now():%Y%m%d-%H%M%S}.sql"
-        env = {**os.environ, "PGPASSWORD": u.password or ""}  # never on the command line
+    stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
+    if src is None:
+        dest = _free_name(dest_dir, f"nextbox-{stamp}", ".sql")
+        tables, rows = _backup_postgres(url, dest)
+    else:
+        dest = _free_name(dest_dir, f"nextbox-{stamp}", ".db")
+        tables, rows = _backup_sqlite(src, dest)
+    report = Backup(path=dest, tables=tables, rows=rows)
+    if keep is not None:
+        report.removed = prune_backups(dest_dir, keep)
+        report.kept = keep
+    return report
+
+
+def _free_name(folder: Path, stem: str, suffix: str) -> Path:
+    """nextbox-<stamp>.db, or -2, -3 ... when a copy was made the same second (never over a file)."""
+    dest = folder / f"{stem}{suffix}"
+    n = 2
+    while dest.exists():
+        dest = folder / f"{stem}-{n}{suffix}"
+        n += 1
+    return dest
+
+
+def _sqlite_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
+                                        "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+    return {n: conn.execute(f'SELECT count(*) FROM "{n}"').fetchone()[0] for n in names}
+
+
+def _backup_sqlite(src: Path, dest: Path) -> tuple[int, int]:
+    """One read transaction on the source: the counts and the copy see the same moment, whatever the server
+    writes meanwhile. Then the copy is opened on its own and checked."""
+    try:
+        with contextlib.closing(sqlite3.connect(src, isolation_level=None)) as s:
+            s.execute("BEGIN")
+            try:
+                expected = _sqlite_counts(s)
+                with contextlib.closing(sqlite3.connect(dest, isolation_level=None)) as d:
+                    s.backup(d)  # SQLite's online backup: a consistent copy without stopping anything
+                    d.execute("PRAGMA journal_mode=DELETE")  # one plain file, safe to copy anywhere on its own
+            finally:
+                s.rollback()
+        dest.chmod(0o600)
+        with contextlib.closing(sqlite3.connect(dest)) as c:
+            verdict = c.execute("PRAGMA integrity_check").fetchone()[0]
+            got = _sqlite_counts(c)
+    except sqlite3.Error as exc:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"couldn't copy the database ({type(exc).__name__})") from exc
+    if verdict != "ok" or got != expected:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError("the copy didn't match the database, so it was deleted. Try again; if it fails again, "
+                           "check the database with: .venv/bin/nextbox doctor")
+    return len(got), sum(got.values())
+
+
+def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
+    if not shutil.which("pg_dump"):
+        raise RuntimeError("pg_dump isn't installed (sudo apt install postgresql-client)")
+    u = make_url(url)
+    env = {**os.environ, "PGPASSWORD": u.password or ""}  # never on the command line
+    try:
         with open(dest, "w") as fh:
             r = subprocess.run(["pg_dump", "--no-owner", "-h", u.host or "127.0.0.1", "-p", str(u.port or 5432),
                                 "-U", u.username or "", u.database or ""], stdout=fh, stderr=subprocess.PIPE,
                                text=True, env=env, timeout=600)
-        if r.returncode != 0:
-            dest.unlink(missing_ok=True)
-            raise RuntimeError(f"pg_dump failed: {r.stderr.strip()[:300]}")
-        dest.chmod(0o600)
-        return dest
-    src = Path(url.removeprefix("sqlite:///"))
-    dest = dest_dir / f"nextbox-{datetime.now():%Y%m%d-%H%M%S}.db"
-    with sqlite3.connect(src) as s, sqlite3.connect(dest) as d:
-        s.backup(d)  # SQLite's online backup: a consistent copy without stopping anything
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"pg_dump didn't finish ({type(exc).__name__})") from exc
+    if r.returncode != 0:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"pg_dump failed: {mask_secret(r.stderr.strip()[:300], url)}")
     dest.chmod(0o600)
-    return dest
+    with open(dest, errors="replace") as fh:
+        tables, rows = check_pg_dump(fh)
+    if tables is None:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError("the copy wasn't complete, so it was deleted. Try again; if it fails again, check the "
+                           "database with: .venv/bin/nextbox doctor")
+    return tables, rows
+
+
+def check_pg_dump(lines) -> tuple[int | None, int]:
+    """A plain pg_dump, read line by line (a dump with photos in it is big): its completion line must be there and
+    every table Next Box has must be created in it. Returns (tables, rows copied) or (None, 0) when it isn't a
+    complete copy."""
+    made, rows, copying, done = set(), 0, False, False
+    for line in lines:
+        line = line.rstrip("\n")
+        if copying:
+            if line == "\\.":
+                copying = False
+            else:
+                rows += 1
+        elif line.startswith("COPY ") and line.endswith(" FROM stdin;"):
+            copying = True
+        elif line.startswith("CREATE TABLE "):
+            if m := re.match(r"^CREATE TABLE (?:\w+\.)?\"?(\w+)\"? \(", line):
+                made.add(m.group(1))
+        elif line.startswith(PG_DUMP_DONE):
+            done = True
+    if not done or not set(db.metadata.tables) <= made:
+        return None, 0
+    return len(made), rows
+
+
+def list_backups(dest_dir: Path) -> list[Path]:
+    """The copies `nextbox db backup` made, newest first (their names carry the time)."""
+    if not dest_dir.is_dir():
+        return []
+    found = [(m.group(1), int(m.group(2) or 0), p) for p in dest_dir.iterdir()
+             if p.is_file() and (m := BACKUP_NAMES.match(p.name))]
+    return [p for _, _, p in sorted(found, key=lambda x: x[:2], reverse=True)]
+
+
+def prune_backups(dest_dir: Path, keep: int) -> list[Path]:
+    """Remove every copy but the newest `keep`. Returns what was removed."""
+    gone = []
+    for old in list_backups(dest_dir)[keep:]:
+        old.unlink()
+        gone.append(old)
+    return gone
 
 
 # --- the practice database ---------------------------------------------------------------

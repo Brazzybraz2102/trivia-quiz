@@ -168,7 +168,9 @@ PY
     echo "Removed the Next Box hotkey."
   fi
   systemctl --user disable --now nextbox.service >/dev/null 2>&1 || true
-  rm -f "$HOME/.config/systemd/user/nextbox.service"
+  systemctl --user disable --now nextbox-backup.timer >/dev/null 2>&1 || true
+  rm -f "$HOME/.config/systemd/user/nextbox.service" "$HOME/.config/systemd/user/nextbox-backup.service" \
+        "$HOME/.config/systemd/user/nextbox-backup.timer"
   systemctl --user daemon-reload 2>/dev/null || true
   if [[ ${#files[@]} -gt 0 ]]; then
     rm -f "${files[@]}"

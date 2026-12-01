@@ -122,6 +122,14 @@ def no_real_networks(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_timer(monkeypatch):
+    """Doctor's backup line asks systemd whether nextbox-backup.timer is on. Tests never ask the real one (on Mike's
+    PC the answer would depend on what he turned on), unless a test gives its own."""
+    from nextbox import doctor
+    monkeypatch.setattr(doctor, "_timer_state", lambda: "no-systemd")
+
+
+@pytest.fixture(autouse=True)
 def no_desktop_notifications(monkeypatch):
     """install.sh runs these tests on Mike's desktop: never pop up a real notification (notify-send) there.
     Tests that want to see what would have been shown read this list."""

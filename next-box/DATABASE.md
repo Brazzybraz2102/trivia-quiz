@@ -295,8 +295,18 @@ shows `SCAN tickets`, meaning every row is read.
 ## 11. Backups
 
 ```bash
-nextbox db backup      # copies the real database to <data folder>/backups/, safe while running
+nextbox db backup            # a checked copy of the real database in <data folder>/backups/, safe while running
+nextbox db backup --keep 14  # the same, then keep only the newest 14 copies there
 ```
+
+It says what it did: `Saved ...`, then `Checked: 21 tables, 4,812 rows, the same as the database.`
+The check opens the copy, asks SQLite to verify it (`PRAGMA integrity_check`) and compares every
+table's row count with the database as it was at that moment. A copy that fails is deleted and the
+command says so instead. On PostgreSQL the copy is a plain `pg_dump` file (`.sql`), checked for its
+"dump complete" line and every table.
+
+A nightly copy is one command away, and off until you run it (README "Backups"):
+`systemctl --user enable --now nextbox-backup.timer`. `nextbox doctor` says when the last copy was made.
 
 To restore: stop the service, copy the backup over `nextbox.db`, then start the service again.
 Also keep `secret.key`, which is next to the database. Without it, the to-do app connections

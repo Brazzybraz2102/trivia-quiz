@@ -149,6 +149,10 @@ Settings form.
 - **Dependencies:** pinned in `constraints.txt` (python-zeroconf and ifaddr for Set up a printer's search, §14). The installer also upgrades pip and setuptools.
 - **systemd:** `Restart=always` (but not after exit 78, moved to another PC, §33), `UMask=0077`,
   `ProtectSystem=strict` with write access only to the data dir.
+- **Backups (§16):** `nextbox db backup` never reports a copy it hasn't checked; a copy that fails its check is
+  deleted. The nightly timer is the one timer Next Box has, and it is installed off: no script or code ever
+  turns it on; only the person does (`systemctl --user enable --now nextbox-backup.timer`). Doctor says when the
+  last copy was made and whether the timer is on; on and no copy for two days is a ✗.
 
 ## 14. Printers and label colors
 **Drivers** (`nextbox/printer.py`) and how they connect:
@@ -451,7 +455,8 @@ tables. See §16.
 - [x] Usage view + recorded data notice; revision mark (§15)
 - [ ] Real-hardware test of the ESC/POS, ZPL, TSPL and CUPS drivers (NEEDS MIKE: a test print on each)
 - [ ] Google Tasks / Microsoft To Do / TickTick (NEEDS MIKE: register Next Box once with each)
-- [ ] HTTPS on the LAN via Tailscale; nightly data-dir backup
+- [ ] HTTPS on the LAN via Tailscale
+- [x] Nightly database backup: `nextbox-backup.timer`, written by install.sh and OFF until Mike turns it on (§16)
 - [ ] A1 `.env` filled on the desktop (NEEDS MIKE)
 - [ ] A2 `nextbox status` → dry-run today → first real print → layout tuning
 - [x] A3 server changes: CORS, web app at `/app`, multipart `/scan`, python-multipart
@@ -489,7 +494,26 @@ journal (§25), wins (§25), task_slides (§25), friend_codes, friendships, bloc
   Without pipelines (libpq before 14) it's a prepared statement, and with preparing off too nothing runs).
 - Output always hides password hashes, salts, session hashes and to-do app secrets, and what journal pages
   and friends' notes say (`friend_notes.body`, `image`, `reaction`).
-- `nextbox db backup` makes an online copy in `<data dir>/backups/` (600).
+- `nextbox db backup [--keep N]` makes a checked copy in `<data dir>/backups/` (600), named
+  `nextbox-<YYYYMMDD-HHMMSS>.db` (SQLite) or `.sql` (PostgreSQL, a plain `pg_dump`), `-2`, `-3` ... in the same
+  second. SQLite: the online backup is made inside one read transaction, so the copy and the row counts taken in
+  it see the same moment whatever the server writes meanwhile; the copy is then opened on its own, switched to a
+  plain journal (one file, safe to copy anywhere), `PRAGMA integrity_check` must say ok and every table's count
+  must match. PostgreSQL: the dump must end with its completion line and create every table Next Box has; rows
+  are counted from its COPY blocks. A copy that fails is deleted and a RuntimeError says so in plain words
+  (`dbtools.Backup.words()` is what the CLI prints: Saved, Checked, Kept). `--keep N` (1 or more) then removes
+  older copies past the newest N, and only files named like the ones this command makes: `before-move-*/` (§33)
+  and anything a person put there stay (`dbtools.list_backups`, `prune_backups`).
+- **The nightly timer**: `scripts/install.sh` writes `~/.config/systemd/user/nextbox-backup.service` (oneshot,
+  `nextbox db backup --keep 14`, the same hardening as nextbox.service) and `nextbox-backup.timer`
+  (`OnCalendar=*-*-* 03:30:00`, `Persistent=true`, 10 min random delay) and reloads systemd, but never enables
+  the timer: install.sh prints the one command (`systemctl --user enable --now nextbox-backup.timer`) and the
+  person runs it. A re-run leaves a timer that's on alone; a PC Next Box moved away from turns it off with the
+  service, and `move-out.sh --forget` removes both units. `doctor` (home PC only, after the service line): the
+  last copy ("today", "yesterday", "N days ago") or "no backup copy of the database yet"; then "daily backups are
+  on" ✓, or ✗ when on and the last copy is over two days old (fix: journalctl --user -u nextbox-backup), "daily
+  backups are off" • with the command, or "aren't set up yet" • (run install.sh again) when the unit is missing;
+  nothing about the timer without systemd. Hosted: no backup lines (the host keeps that database).
 
 ## 17. My list, tags and ADHD support
 **My list** (`nextbox/mylist.py`): every person's built-in to-do list. Built-in task ids look like

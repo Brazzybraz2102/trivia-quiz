@@ -69,7 +69,7 @@ def test_schema_tables_and_format(practice):
 @pytest.mark.skipif(bool(os.environ.get("DATABASE_URL")), reason="SQLite backups only")
 def test_backup_is_a_private_copy(tmp_path):
     Accounts(tmp_path).create("sam", "sam password")
-    dest = dbtools.backup(tmp_path)
+    dest = dbtools.backup(tmp_path).path
     assert dest.parent == tmp_path / "backups"
     assert oct(stat.S_IMODE(dest.stat().st_mode)) == "0o600"
     assert dbtools.run_sql(f"sqlite:///{dest}", "SELECT username FROM users")[1] == [["sam"]]

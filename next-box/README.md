@@ -122,6 +122,8 @@ scripts/install.sh          # already done in step 2 if you ran it there; safe t
 ```
 The install script ends by printing the web app address, `http://<desktop-ip>:8787/app`. Open
 that on any phone or laptop on your Wi-Fi and sign in. You stay signed in for 30 days per device.
+It also sets up a nightly backup of the database, which stays **off** until you turn it on yourself
+(one command: see [Backups](#backups-a-copy-every-night-off-until-you-turn-it-on)).
 
 The first account you create is the **superadmin**, which is you. After that, add people from
 the web app (**Users → Add a person**; a household admin uses **Admin → Add someone**). They get a
@@ -533,6 +535,33 @@ Linked apps' tasks are never kept there; they stay in that app. Back up the whol
 
 `DATABASE.md` is a step-by-step SQL course on the practice database. Queries on the real database
 are read-only, and password hashes and to-do app secrets are always hidden.
+
+## Backups: a copy every night (off until you turn it on)
+`nextbox db backup` makes a copy of the whole database, safe to run while Next Box is running. It
+checks the copy before it says so (the copy opens, and has the same tables and rows as the database
+at that moment), and it tells you in plain words:
+```
+Saved /home/mike/.local/share/nextbox/backups/nextbox-20261201-033000.db
+Checked: 21 tables, 4,812 rows, the same as the database.
+```
+A copy that fails the check is deleted and you're told, so a bad backup never sits there looking good.
+
+`install.sh` also sets up a **nightly backup** (3:30 every night, the newest 14 copies kept), but
+leaves it **off**: nothing runs on its own until you say so. To turn it on, on the Next Box computer:
+```bash
+systemctl --user enable --now nextbox-backup.timer     # on
+systemctl --user disable --now nextbox-backup.timer    # off again
+```
+`nextbox doctor` tells you where things stand: when the last copy was made, whether nightly backups
+are on, and the one command to turn them on. If they're on and no copy was made for two days, it
+says so as a problem.
+
+The copies live in `~/.local/share/nextbox/backups/` (readable only by you). Now and then copy the
+newest one to another disk or a USB stick: a backup on the same disk doesn't help when that disk
+dies. A copy holds everyone's lists, journal pages and photos, so keep it as private as the
+computer itself. It does **not** hold `secret.key` (the file that unlocks everyone's linked-app
+passwords): back up the whole `~/.local/share/nextbox` folder once to have that too. To put a copy
+back, see `DATABASE.md` → Backups.
 
 ## Status icon in the top bar
 A small square in the desktop's top bar shows how Next Box is doing:

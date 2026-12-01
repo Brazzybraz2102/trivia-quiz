@@ -12,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import urllib.request
 
 from . import printer
@@ -35,6 +36,53 @@ def _service_state() -> str:
     r = subprocess.run(["systemctl", "--user", "is-active", "nextbox.service"], capture_output=True, text=True)
     state = r.stdout.strip()
     return state if state in ("active", "inactive", "failed", "activating", "deactivating") else "no-systemd"
+
+
+BACKUP_ON = "systemctl --user enable --now nextbox-backup.timer"  # the one command that turns nightly backups on
+
+
+def _timer_state() -> str:
+    """nextbox-backup.timer (scripts/install.sh writes it, off): enabled, disabled, not-found, or no-systemd."""
+    if not shutil.which("systemctl"):
+        return "no-systemd"
+    r = subprocess.run(["systemctl", "--user", "is-enabled", "nextbox-backup.timer"], capture_output=True, text=True)
+    out, err = r.stdout.strip(), r.stderr.strip()
+    if out.startswith("enabled"):  # enabled, or enabled-runtime
+        return "enabled"
+    if out in ("disabled", "not-found"):
+        return out
+    return "not-found" if "unit file state" in err or "No such file" in err else "no-systemd"
+
+
+def _days_ago(days: float) -> str:
+    return "today" if days < 1 else "yesterday" if days < 2 else f"{int(days)} days ago"
+
+
+def _backup_checks(settings: Settings, say) -> None:
+    """Backups (SPEC §16): when the last checked copy was made, and whether the nightly timer is on. install.sh
+    writes the timer off; only the person turns it on (BACKUP_ON). Not when hosted: the host keeps that database."""
+    from .dbtools import BACKUP_KEEP, list_backups
+    where = settings.data_dir / "backups"
+    copies = list_backups(where)
+    age = (time.time() - copies[0].stat().st_mtime) / 86400 if copies else None
+    if not copies:
+        say(NOTE, "no backup copy of the database yet", f"make one now: .venv/bin/nextbox db backup (it goes in {where})")
+    else:
+        say(OK, f"last backup copy: {_days_ago(age)} ({copies[0].name}, in {where})")
+    state = _timer_state()
+    if state == "no-systemd":
+        return  # no background service here either, so there's no timer to turn on
+    if state == "enabled":
+        if age is None or age > 2:
+            say(BAD, "daily backups are on, but no copy was made in the last two days",
+                "see why: journalctl --user -u nextbox-backup -n 20 --no-pager; make one now: .venv/bin/nextbox db backup")
+        else:
+            say(OK, f"daily backups are on (a checked copy every night at 3:30, the newest {BACKUP_KEEP} kept)")
+    elif state == "disabled":
+        say(NOTE, "daily backups are off", f"turn them on with: {BACKUP_ON}")
+    else:
+        say(NOTE, "daily backups aren't set up yet",
+            f"run ~/.local/share/nextbox/app/scripts/install.sh again (it adds them, off), then: {BACKUP_ON}")
 
 
 def _last_error() -> str:
@@ -298,6 +346,7 @@ def _checks(settings: Settings, accounts: Accounts | None, say) -> bool:
         err = _last_error()
         say(BAD, f"the background service is {state}" + (f": {err}" if err else ""),
             "fix the line above, then: systemctl --user restart nextbox")
+    _backup_checks(settings, say)
     from .movecheck import UTC_NAMES, local_zone
     if local_zone() in UTC_NAMES:  # a server's usual setting: "today" would turn over at the wrong hour
         say(NOTE, "this PC's clock is set to UTC, so \"today\", due dates and Home Assistant's once-a-day print "

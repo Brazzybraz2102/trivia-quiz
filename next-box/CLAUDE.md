@@ -9,6 +9,8 @@ Read SPEC.md first. Its §1 rules override everything:
 - Any address a person types (CalDAV, .ics links) goes through `providers.http.check_public_url` before Next Box fetches it.
 - Never send a real print unless Mike says "print it". Use `nextbox --dry-run ...` or `NEXTBOX_DRY_RUN=1`.
 - Never add an automatic print, cron or retry. The only automatic print is HA's `source="auto"`, guarded by `Store.claim_auto`.
+  The one timer is the nightly database backup (`nextbox-backup.timer`, SPEC §16): install.sh writes it OFF and only
+  Mike turns it on. Never enable it from code or a script, and never add another timer.
 - Deleting a task always needs the person's explicit confirmation.
 - Never print, echo or log `.env` values. `Settings.redacted()` is the only thing that's safe to show.
 - Two deployments, nothing in between (SPEC §35): a home PC behind a Cloudflare Tunnel (`from_internet` = the cf-*

@@ -691,7 +691,7 @@ SIGN_INS_OFF = """\
 • Sign in with Microsoft is off (needs MICROSOFT_CLIENT_ID, MICROSOFT_CLIENT_SECRET, NEXTBOX_PUBLIC_URL in .env)
 • Sign in with TickTick is off (needs TICKTICK_CLIENT_ID, TICKTICK_CLIENT_SECRET, NEXTBOX_PUBLIC_URL in .env)
 """
-# What `nextbox doctor` printed before --json existed (0.14.5), word for word.
+# What `nextbox doctor` printed before --json existed (0.14.5), word for word, plus the backup line.
 GOLDEN = {
     "all_good": (0, """\
 • Next Box {version}
@@ -700,6 +700,7 @@ GOLDEN = {
 ✓ ANTHROPIC_API_KEY is set
 ✓ 1 sign-in account(s)
 ✓ the background service is running
+{backups}
 ✓ the web app answers on this computer: http://localhost:8799/app
 • on your phone (same Wi-Fi): http://192.168.1.20:8799/app
 """ + SIGN_INS_OFF + """\
@@ -720,6 +721,7 @@ All good.
     → .venv/bin/nextbox user add <your name>
 ✗ the background service is failed: Error: it broke
     → fix the line above, then: systemctl --user restart nextbox
+{backups}
 ✗ nothing answers at http://localhost:8798
     → see the service line above
 ✓ Sign in with Google is on (sign-in comes back to https://nextbox.example.com/connect/google/callback)
@@ -740,6 +742,7 @@ All good.
 ✓ ANTHROPIC_API_KEY is set
 ✓ 2 sign-in account(s)
 • no background service here (that's fine if you start it with .venv/bin/nextbox serve)
+{backups}
 ✓ the web app answers on this computer: http://localhost:8797/app
 • on your phone (same Wi-Fi): http://192.168.1.20:8797/app
 ✗ NEXTBOX_HOST is 127.0.0.1, so phones can't reach it
@@ -764,6 +767,7 @@ All good.
 ✓ 1 sign-in account(s)
 ✗ the background service is inactive
     → fix the line above, then: systemctl --user restart nextbox
+{backups}
 ✗ nothing answers at http://localhost:8796
     → see the service line above
 """ + SIGN_INS_OFF + """\
@@ -780,6 +784,7 @@ All good.
 ✓ ANTHROPIC_API_KEY is set
 ✓ 1 sign-in account(s)
 ✓ the background service is running
+{backups}
 ✓ the web app answers on this computer: http://localhost:8795/app
 • on your phone (same Wi-Fi): http://192.168.1.20:8795/app
 """ + SIGN_INS_OFF + """\
@@ -805,8 +810,11 @@ def test_plain_doctor_output_is_unchanged_and_json_has_the_same_checks(name, tmp
     code = doctor.run_doctor(settings, accounts)
     out = capsys.readouterr().out
     want_code, want = GOLDEN[name]
+    # No backup copy yet, and no systemd (conftest's no_real_timer) to turn the nightly timer on with: one note.
+    backups = (f"• no backup copy of the database yet\n    → make one now: .venv/bin/nextbox db backup "
+               f"(it goes in {tmp_path / 'backups'})")
     want = (want.replace("{version}", app_version()).replace("{database}", f"✓ database: {kind} at {where}")
-            .replace("{kind}", kind)
+            .replace("{backups}", backups).replace("{kind}", kind)
             .replace("{db_fix}", "sudo systemctl start postgresql" if kind == "PostgreSQL"
                      else "check the data folder's permissions"))
     assert (code, out) == (want_code, want)

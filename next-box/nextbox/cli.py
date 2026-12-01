@@ -209,7 +209,8 @@ def _db(data_dir, args) -> int:
             print("  " + ", ".join(f"{k} {v}" for k, v in counts.items() if v))
             print('Try:  nextbox db sql --practice "SELECT username, role, household_id FROM users"')
         elif args.db_cmd == "backup":
-            print("Saved", dbtools.backup(data_dir))
+            for line in dbtools.backup(data_dir, keep=args.keep).words():
+                print(line)
         return 0
     except PermissionError as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -385,7 +386,9 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--practice", action="store_true", help="query the practice database")
     q.add_argument("--write", action="store_true", help="allow INSERT/UPDATE/DELETE (practice database only)")
     dbs.add_parser("demo", help="(re)build the practice database with realistic fake data")
-    dbs.add_parser("backup", help="save a copy of the real database in the data folder's backups/")
+    bk = dbs.add_parser("backup", help="save a checked copy of the real database in the data folder's backups/")
+    bk.add_argument("--keep", type=int, default=None, metavar="N",
+                    help="afterwards keep only the newest N copies there (the nightly timer uses 14)")
     cp = dbs.add_parser("copy-to", help="copy everything into another, empty database: PostgreSQL at home or at a "
                                         "hosting company (scripts/cloud-migrate.sh, DEPLOY.md)")
     cp.add_argument("url", help="postgresql://user:password@host/nextbox, or - to read it from stdin (it holds "

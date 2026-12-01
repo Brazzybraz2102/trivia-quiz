@@ -115,9 +115,41 @@ ReadWritePaths=%h/.local/share/nextbox
 WantedBy=default.target
 EOF
 
+# A checked copy of the database every night, kept in ~/.local/share/nextbox/backups (the newest 14; SPEC §16).
+# Written here but never turned on by a script: nothing runs on its own until Mike turns it on himself, with
+# the one command install.sh prints at the end. The service runs `nextbox db backup --keep 14` once per start.
+cat > "$UNIT_DIR/nextbox-backup.service" <<EOF
+[Unit]
+Description=Next Box: a checked copy of the database (nextbox db backup)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/nextbox/app
+Environment=NEXTBOX_ENV_FILE=%h/.local/share/nextbox/app/.env
+ExecStart=%h/.local/share/nextbox/app/.venv/bin/nextbox db backup --keep 14
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.local/share/nextbox
+EOF
+cat > "$UNIT_DIR/nextbox-backup.timer" <<EOF
+[Unit]
+Description=Next Box: copy the database every night (off until you turn it on)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
+EOF
+
 systemctl --user daemon-reload
 if [[ $MOVED == yes ]]; then
   systemctl --user disable --now nextbox.service 2>/dev/null || true
+  systemctl --user disable --now nextbox-backup.timer 2>/dev/null || true
   echo
   echo "Next Box was moved to another PC${MOVED_ON:+ on $MOVED_ON}, so it stays off on this one"
   echo "(phones and Home Assistant use the new PC). The code here is updated anyway."
@@ -146,6 +178,12 @@ echo "On your phone (same Wi-Fi): http://$IP:$PORT/app"
 if command -v ufw >/dev/null && { sudo -n ufw status 2>/dev/null | grep -q "Status: active" \
     || grep -qs '^ENABLED=yes' /etc/ufw/ufw.conf; }; then
   echo "Your firewall is on. To let phones in: sudo ufw allow from 192.168.0.0/16 to any port $PORT proto tcp"
+fi
+if systemctl --user is-enabled --quiet nextbox-backup.timer 2>/dev/null; then
+  echo "Daily backups are on: a checked copy of the database every night, in ~/.local/share/nextbox/backups."
+else
+  echo "Daily backups are off. For a checked copy of the database every night (the newest 14 kept, in"
+  echo "~/.local/share/nextbox/backups), turn them on with:  systemctl --user enable --now nextbox-backup.timer"
 fi
 echo "Check everything any time with: ${S%/scripts}/.venv/bin/nextbox doctor"
 if .venv/bin/nextbox user list | grep -q '(no accounts)'; then
