@@ -122,6 +122,16 @@ Settings form.
   because the library's own mode is broken.
 - Moving one day of a repeating task is refused with an explanation. Most apps store that kind
   of change differently.
+- Every request the CalDAV session sends (the first one, redirects, links the server hands back) is checked by
+  `providers.http.resolve_public` and then connects to the IP address that check returned: `guard_session` gives the
+  niquests session a name table of its own (`_pin_session`) that holds only checked addresses, so the session never
+  does a DNS lookup of its own and a name that answers public once and private the next moment (DNS rebinding) can't
+  bring it to the home network. The URL keeps the name, so the Host header and the TLS check are unchanged. `.ics`
+  links do the same with httpx (`calendars._pinned`). `NEXTBOX_ALLOW_PRIVATE_URLS=1` at home skips the check and the
+  pin; hosted it is ignored, so hosted is always pinned. The pinned session's certificate revocation lookups (OCSP,
+  CRL; best-effort in niquests) find nothing in the table and are skipped. A proxy the computer is set up to use
+  (`HTTPS_PROXY`, the owner's setting) is looked up normally and added to the table (`_pin_proxy`); the proxy then
+  connects onwards by name, so behind a proxy the pin covers only the hop to it.
 
 **Todoist behavior:**
 - Retries 429, 5xx and connection errors with backoff, reusing the same `X-Request-Id` so a write
@@ -143,7 +153,18 @@ Settings form.
   is a plain 401 that counts toward the 5-in-5-minutes lockout.
 - **Admins:** can read activity only for people they manage.
 - **Sessions:** slide forward on use, so monthly-or-more users stay signed in.
-- **Web security headers:** CSP with `frame-ancestors 'none'`, nosniff, no-referrer.
+- **Web security headers:** CSP (`server.CSP`) with `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'`
+  and `object-src 'none'` (every form in web/ posts to this server through app.js or is a dialog; "Sign in with
+  Google" is a redirect, not a form), nosniff, no-referrer.
+- **Health:** `GET /health` runs `SELECT 1` on the app's database engine and answers `{"ok": true}`; when that fails,
+  503 `{"ok": false}` and not a word more (a host asks every few seconds and restarts a server that keeps failing; the
+  tray shows Offline). No sign-in.
+- **One release channel:** the one-line file `RELEASE` next to the code names the git branch this copy follows.
+  `scripts/update.sh` and `scripts/move-out.sh` read it from the installed code, `config.release_branch()` reads it
+  for the server's update check (`server.UPDATE_URL`), and all three accept only letters, digits and `. _ / -` (never
+  a leading `-` or `..`), so the name can't become a git or curl option. The lead flips it to `release` when that
+  branch exists. Render's branch is its own Blueprint setting (render.yaml, DEPLOY.md); a test keeps the branch name
+  out of scripts/ and nextbox/.
 - **Retention:** tickets and scans older than `NEXTBOX_RETENTION_DAYS` (90) are pruned at startup
   and by `nextbox prune`.
 - **Dependencies:** pinned in `constraints.txt` (python-zeroconf and ifaddr for Set up a printer's search, §14). The installer also upgrades pip and setuptools.

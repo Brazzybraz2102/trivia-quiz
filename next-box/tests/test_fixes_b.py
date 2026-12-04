@@ -305,10 +305,11 @@ def test_caldav_redirects_to_private_addresses_are_never_followed(monkeypatch, g
     with http_server(lambda h: (200, {}, b"router admin page")) as (private, private_hits), \
             http_server(lambda h: (301, {"Location": f"{private}/admin/internal"}, b"")) as (front, front_hits):
         monkeypatch.delenv("NEXTBOX_ALLOW_PRIVATE_URLS")
-        real = provider_http.check_public_url
-        # Pretend the first server is out on the internet; everything else gets the real check.
-        monkeypatch.setattr(provider_http, "check_public_url",
-                            lambda url, what="That address": url if url.startswith(front) else real(url, what))
+        real = provider_http.resolve_public
+        # Pretend the first server is out on the internet (checked, at its own address); everything else gets the
+        # real check. The guard reads resolve_public for every request it sends (test_safety.py has the pin).
+        monkeypatch.setattr(provider_http, "resolve_public",
+                            lambda url, what="That address": (url, "127.0.0.1") if url.startswith(front) else real(url, what))
         if not guarded:  # proves the test can see a followed redirect at all
             monkeypatch.setattr(provider_http, "guard_session", lambda session, what="": None)
         with pytest.raises(ProviderError):

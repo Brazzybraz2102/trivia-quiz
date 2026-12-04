@@ -43,6 +43,12 @@ git clone -b claude/ticket-todoist-printer-nldz8a https://github.com/brazzybraz2
 cp -r next-box-src/next-box ./next-box && rm -rf next-box-src
 cd next-box
 ```
+The `-b claude/...` part picks the branch of the code. It's typed out here only because nothing is on the PC
+yet. From then on the one-line file `RELEASE` in the Next Box folder names the branch, and `scripts/update.sh`
+(and the line `move-out.sh` prints for a new PC) read it from there, so you never type it again. Once a
+`release` branch exists, that file will say `release`, and so will the install lines in this README: `release`
+only gets code that passed every check (the tests, and a look by Mike), so an update can't bring in
+half-finished work. Until then, `RELEASE` names the branch above.
 
 ### 2. Install and fill in secrets
 ```bash
@@ -596,9 +602,10 @@ Box computer run:
 ```bash
 ~/.local/share/nextbox/app/scripts/update.sh
 ```
-It downloads the newest Next Box into the same folder, updates the packages in `.venv`, runs the
-tests (about 5-10 minutes) and restarts the service. If a check fails, it says so and leaves Next Box
-running as it was: run it again, and if it fails the same way, send Claude the lines it shows. It keeps `.env` (your settings and keys) and the
+It downloads the newest Next Box (the branch named in the `RELEASE` file next to the code) into the same
+folder, updates the packages in `.venv`, runs the tests (about 5-10 minutes) and restarts the service. If a
+check fails, it says so and leaves Next Box running as it was: run it again, and if it fails the same way,
+send Claude the lines it shows. It keeps `.env` (your settings and keys) and the
 data folder (`~/.local/share/nextbox`: accounts, lists, journals, tickets and `secret.key`). Then
 check it with `~/.local/share/nextbox/app/.venv/bin/nextbox doctor`, whose first line is the version
 you now have (`nextbox --version` says it too).

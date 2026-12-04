@@ -6,7 +6,11 @@ Read SPEC.md first. Its §1 rules override everything:
   Never copy, cache or sync a linked app's tasks into the database.
   New apps go in `nextbox/providers/` behind `TaskProvider`; calendars behind `CalendarSource` (read-only, never stored).
   Never let one person reach another's tasks, calendars or tickets.
-- Any address a person types (CalDAV, .ics links) goes through `providers.http.check_public_url` before Next Box fetches it.
+- Any address a person types (CalDAV, .ics links) goes through `providers.http.check_public_url` before Next Box fetches it,
+  and the fetch connects to the address that check found (`guard_session` pins the CalDAV session, `calendars._pinned` the
+  .ics fetch), never to a second lookup of the name.
+- The branch this copy follows lives in one place, the one-line file `RELEASE` (`config.release_branch`, update.sh,
+  move-out.sh). Never write a branch name into scripts/ or nextbox/ (a test checks); README's install lines name it.
 - Never send a real print unless Mike says "print it". Use `nextbox --dry-run ...` or `NEXTBOX_DRY_RUN=1`.
 - Never add an automatic print, cron or retry. The only automatic print is HA's `source="auto"`, guarded by `Store.claim_auto`.
   The one timer is the nightly database backup (`nextbox-backup.timer`, SPEC §16): install.sh writes it OFF and only

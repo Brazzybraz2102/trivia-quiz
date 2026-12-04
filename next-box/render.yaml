@@ -54,7 +54,9 @@ services:
     name: nextbox
     runtime: docker
     plan: starter                       # $7/month, always on; its new id is 0.5c-512mb. "free" sleeps after 15 idle minutes.
-    branch: claude/ticket-todoist-printer-nldz8a
+    branch: claude/ticket-todoist-printer-nldz8a  # Render's own setting (a Blueprint field), not read from the RELEASE
+                                        # file the home PC follows: when the release branch exists, change it here
+                                        # and in the Dashboard (the Blueprint's Settings), see DEPLOY.md.
     autoDeploy: true                    # every push to that branch deploys (it goes live only once /health answers)
     rootDir: next-box                   # this folder; the two paths below are relative to it
     dockerfilePath: ./Dockerfile
