@@ -297,6 +297,7 @@ shows `SCAN tickets`, meaning every row is read.
 ```bash
 nextbox db backup            # a checked copy of the real database in <data folder>/backups/, safe while running
 nextbox db backup --keep 14  # the same, then keep only the newest 14 copies there
+nextbox db backup --to /media/mike/USB/nextbox   # and a second checked copy on another disk
 ```
 
 It says what it did: `Saved ...`, then `Checked: 21 tables, 4,812 rows, the same as the database.`
@@ -304,6 +305,12 @@ The check opens the copy, asks SQLite to verify it (`PRAGMA integrity_check`) an
 table's row count with the database as it was at that moment. A copy that fails is deleted and the
 command says so instead. On PostgreSQL the copy is a plain `pg_dump` file (`.sql`), checked for its
 "dump complete" line and every table.
+
+`--to DIR` also copies it to DIR (made if missing) and compares the two byte for byte (size and
+SHA-256) before it says `Copied to ... and checked`. `--keep` applies there too, to files named like
+these copies only. `NEXTBOX_BACKUP_TO=DIR` in `.env` does the same without typing `--to`, also for the
+nightly copy (run `scripts/install.sh` again after setting it). A folder inside the data folder, `/`,
+one it can't write in, or an unplugged USB stick is refused in one sentence.
 
 A nightly copy is one command away, and off until you run it (README "Backups"):
 `systemctl --user enable --now nextbox-backup.timer`. `nextbox doctor` says when the last copy was made.

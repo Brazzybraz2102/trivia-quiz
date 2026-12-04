@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -404,27 +405,61 @@ class Backup:
     rows: int
     removed: list[Path] = field(default_factory=list)
     kept: int = 0
+    copy: Path | None = None  # --to: the second, checked copy
+    copy_bytes: int = 0
+    copy_removed: list[Path] = field(default_factory=list)
+    copy_error: str = ""  # --to: why the second copy couldn't be made (the first one is fine)
+    hosted: bool = False
 
     def words(self) -> list[str]:
         out = [f"Saved {self.path}",
                f"Checked: {self.tables} tables, {self.rows:,} rows, the same as the database."]
         if self.kept:
-            gone = len(self.removed)
-            out.append(f"Kept the newest {self.kept} {'copy' if self.kept == 1 else 'copies'}" + (
-                f" and removed {gone} older {'one' if gone == 1 else 'ones'}." if gone else "; nothing older to remove."))
+            out.append(f"Kept the newest {_copies(self.kept)}" + _gone(self.removed))
+        if self.copy is not None:
+            out.append(f"Copied to {self.copy} and checked: the same {self.copy_bytes:,} bytes.")
+            if self.kept:
+                out.append(f"There too, kept the newest {_copies(self.kept)}" + _gone(self.copy_removed))
+        if self.hosted:
+            out.append(HOSTED_NOTE)
         return out
 
 
-def backup(data_dir: Path, keep: int | None = None) -> Backup:
+def _copies(n: int) -> str:
+    return f"{n} {'copy' if n == 1 else 'copies'}"
+
+
+def _gone(removed: list[Path]) -> str:
+    n = len(removed)
+    return f" and removed {n} older {'one' if n == 1 else 'ones'}." if n else "; nothing older to remove."
+
+
+# Where disks and USB sticks appear on Linux. A --to folder under one of these whose disk isn't there is refused
+# instead of made, so a copy never lands on the main disk in place of the unplugged one.
+REMOVABLE_ROOTS = ("/media", "/run/media", "/mnt")
+HOSTED_NOTE = ("This server's folders are temporary (emptied when it restarts or deploys), so this copy won't last: "
+               "the hosting company keeps the database itself (DEPLOY.md step 6).")
+
+
+def backup(data_dir: Path, keep: int | None = None, to: str | Path | None = None, hosted: bool = False,
+           to_later: bool = False) -> Backup:
     """Copy the database safely, even while the server is running, and check the copy before saying so:
     SQLite's online backup (then PRAGMA integrity_check, and every table's row count against the database as it
     was at that moment), or pg_dump for PostgreSQL (a plain .sql file you can read and restore with psql; checked
     for its completion line and every table). A copy that fails its check is deleted and an error raised, so a
     bad backup is never left looking like a good one. `keep`: afterwards, keep only the newest `keep` copies in
     backups/ (this one included). Only files named like the ones this makes are ever removed: what a move set
-    aside (before-move-*/) and anything a person put there stays."""
+    aside (before-move-*/) and anything a person put there stays.
+    `to` (--to, or NEXTBOX_BACKUP_TO): also copy it to that folder (a second disk, a USB stick, a synced folder),
+    checked byte for byte, and apply `keep` there too by the same name rule. The folder is checked before anything
+    is made (`check_backup_to`); a copy there that fails sets `copy_error` and leaves the first copy in place.
+    `to_later` (NEXTBOX_BACKUP_TO, not a typed --to): the folder is checked only after the first copy is made, so
+    an unplugged USB stick at night still leaves tonight's copy in backups/ (and `copy_error` says why not there).
+    `hosted`: the words add that the folder is temporary there (HOSTED_NOTE)."""
     if keep is not None and keep < 1:
         raise ValueError("--keep needs a number of copies to keep, 1 or more")
+    wanted = to is not None and bool(str(to).strip())
+    folder = check_backup_to(data_dir, to) if wanted and not to_later else None
     url = db.url_for(data_dir)
     src = None if is_postgres(url) else Path(url.removeprefix("sqlite:///"))
     if src is not None and not src.exists():
@@ -438,11 +473,115 @@ def backup(data_dir: Path, keep: int | None = None) -> Backup:
     else:
         dest = _free_name(dest_dir, f"nextbox-{stamp}", ".db")
         tables, rows = _backup_sqlite(src, dest)
-    report = Backup(path=dest, tables=tables, rows=rows)
+    report = Backup(path=dest, tables=tables, rows=rows, hosted=hosted)
     if keep is not None:
         report.removed = prune_backups(dest_dir, keep)
         report.kept = keep
+    if wanted and to_later:
+        try:
+            folder = check_backup_to(data_dir, to)
+        except ValueError as exc:
+            report.copy_error = str(exc)
+    if folder is not None:
+        try:
+            report.copy, report.copy_bytes = copy_checked(dest, folder)
+        except RuntimeError as exc:
+            report.copy_error = str(exc)
+        else:
+            if keep is not None:
+                report.copy_removed = prune_backups(folder, keep)
     return report
+
+
+def check_backup_to(data_dir: Path, to: str | Path) -> Path:
+    """The --to folder, made if it's missing, or ValueError with one plain sentence: never / itself, never inside
+    the data folder (that goes wherever the data folder goes), never a disk that isn't plugged in, and it must
+    take a file. Nothing is left there: the test file is deleted at once."""
+    folder = Path(str(to).strip()).expanduser().resolve()
+    if folder == Path(folder.anchor):
+        raise ValueError(f"--to can't be {folder} itself: pick a folder on the other disk, for example "
+                         "/media/mike/USB/nextbox")
+    data = Path(data_dir).expanduser().resolve()
+    if folder == data or data in folder.parents:
+        raise ValueError(f"{folder} is inside Next Box's data folder ({data}), so one broken disk would take both "
+                         "copies: pick a folder on another disk or a synced folder")
+    if not folder.exists():
+        there = next(p for p in folder.parents if p.exists())
+        if any(there == Path(r) or Path(r) in there.parents for r in REMOVABLE_ROOTS) and not os.path.ismount(there):
+            raise ValueError(f"{folder} isn't there: plug in the disk or USB stick it's on, then try again")
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ValueError(f"can't make the folder {folder} ({exc.strerror or type(exc).__name__}): pick a folder "
+                             "you can write to") from exc
+    if not folder.is_dir():
+        raise ValueError(f"{folder} is a file, not a folder: pick a folder")
+    probe = folder / f".nextbox-write-test-{os.getpid()}"
+    try:
+        probe.write_bytes(b"")
+        probe.unlink()
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            probe.unlink()
+        raise ValueError(f"can't write in {folder} ({exc.strerror or type(exc).__name__}): pick a folder you can "
+                         "write to") from exc
+    return folder
+
+
+def backup_unit_line(to: str, data_dir: Path | None = None) -> str:
+    """The line scripts/install.sh adds to nextbox-backup.service for NEXTBOX_BACKUP_TO: the service may write only
+    in the data folder (ProtectSystem=strict), so the second folder is allowed by name. Quoted (a space in a folder
+    name is fine), % doubled (systemd's specifiers), and "-" so an unplugged disk doesn't stop the service: the
+    copy in backups/ is still made. Empty when there's no second folder. With `data_dir`, the folder is made now
+    if it can be (check_backup_to; a refusal is left for doctor and the backup itself to say)."""
+    raw = str(to or "").strip()
+    if not raw or "\n" in raw:
+        return ""
+    if data_dir is not None:
+        with contextlib.suppress(ValueError, OSError):
+            check_backup_to(data_dir, raw)
+    folder = str(Path(raw).expanduser().resolve())
+    esc = folder.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'ReadWritePaths="-{esc}"'
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def copy_checked(src: Path, folder: Path) -> tuple[Path, int]:
+    """Copy one backup into `folder` under the same name (-2, -3 ... if that's taken), check it (same size and
+    SHA-256, read back after it was flushed to the disk) and only then give it its name. Returns (copy, size).
+    A copy that doesn't match is deleted and RuntimeError says so; the first copy is never touched."""
+    m = BACKUP_NAMES.match(src.name)
+    dest = folder / src.name
+    if dest.exists():
+        dest = _free_name(folder, f"nextbox-{m.group(1)}" if m else src.stem, src.suffix)
+    part = folder / f".{dest.name}.partial"  # never named like a backup, so --keep never counts it
+    try:
+        size, want = src.stat().st_size, _sha256(src)
+        with open(src, "rb") as fi, open(part, "wb") as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+            fo.flush()
+            os.fsync(fo.fileno())
+            with contextlib.suppress(AttributeError, OSError):  # read it back from the disk, not from memory
+                os.posix_fadvise(fo.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        if part.stat().st_size != size or _sha256(part) != want:
+            part.unlink(missing_ok=True)
+            raise RuntimeError(f"the copy in {folder} didn't match, so it was deleted (the copy in backups/ is "
+                               "fine). Try again; if it fails again, try another disk")
+        with contextlib.suppress(OSError):  # a USB stick's FAT has no file permissions
+            part.chmod(0o600)
+        os.replace(part, dest)
+    except OSError as exc:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"couldn't copy it to {folder} ({exc.strerror or type(exc).__name__}); the copy in "
+                           "backups/ is fine") from exc
+    return dest, size
 
 
 def _free_name(folder: Path, stem: str, suffix: str) -> Path:

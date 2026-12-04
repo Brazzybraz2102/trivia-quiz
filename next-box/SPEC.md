@@ -525,6 +525,19 @@ journal (§25), wins (§25), task_slides (§25), friend_codes, friendships, bloc
   (`dbtools.Backup.words()` is what the CLI prints: Saved, Checked, Kept). `--keep N` (1 or more) then removes
   older copies past the newest N, and only files named like the ones this command makes: `before-move-*/` (§33)
   and anything a person put there stay (`dbtools.list_backups`, `prune_backups`).
+- **A second copy elsewhere**: `--to DIR`, or `NEXTBOX_BACKUP_TO=DIR` in `.env` (`Settings.backup_to`, a place,
+  never a secret; a typed `--to` wins). `dbtools.check_backup_to` makes DIR if it's missing and refuses, in one
+  plain sentence and before anything is made: DIR inside the data folder (one broken disk would take both), `/`,
+  a file, a folder it can't make or write in, and a missing folder under `/media`, `/run/media` or `/mnt` whose
+  disk isn't mounted (never made on the main disk in its place). `dbtools.copy_checked` copies to a hidden
+  `.<name>.partial`, flushes it, compares size and SHA-256 with the first copy, and only then renames it to the
+  same `nextbox-<stamp>` name (`-2` ... if taken there), 600 where the disk allows it; a mismatch deletes it.
+  `--keep N` applies in DIR too, by the same name rule. From `.env` the folder is checked only after the first
+  copy, so an unplugged USB stick at night still leaves that night's copy in backups/; either way a failed second
+  copy prints the first copy's lines, then an error, and exits 1.
+- **Hosted** (`NEXTBOX_HOSTED=1`): `nextbox db backup` works but adds `dbtools.HOSTED_NOTE` (this folder is
+  temporary; the hosting company keeps the database). Render's paid database has its own backups (unverified).
+  install.sh never runs there, so there's no timer, and doctor has no backup lines.
 - **The nightly timer**: `scripts/install.sh` writes `~/.config/systemd/user/nextbox-backup.service` (oneshot,
   `nextbox db backup --keep 14`, the same hardening as nextbox.service) and `nextbox-backup.timer`
   (`OnCalendar=*-*-* 03:30:00`, `Persistent=true`, 10 min random delay) and reloads systemd, but never enables
@@ -534,7 +547,12 @@ journal (§25), wins (§25), task_slides (§25), friend_codes, friendships, bloc
   last copy ("today", "yesterday", "N days ago") or "no backup copy of the database yet"; then "daily backups are
   on" ✓, or ✗ when on and the last copy is over two days old (fix: journalctl --user -u nextbox-backup), "daily
   backups are off" • with the command, or "aren't set up yet" • (run install.sh again) when the unit is missing;
-  nothing about the timer without systemd. Hosted: no backup lines (the host keeps that database).
+  nothing about the timer without systemd. Hosted: no backup lines (the host keeps that database). A PC Next
+  Box moved away from: only the moved line, no backup lines. With `NEXTBOX_BACKUP_TO`, install.sh adds
+  `ReadWritePaths="-DIR"` (`dbtools.backup_unit_line`: quoted for spaces, `%` doubled, `-` so an unplugged disk
+  doesn't stop the service) and makes DIR if it can; doctor then says whether DIR is there (• plug it in), its
+  last copy or • none yet, and • "isn't allowed to write in the second backup folder yet" (run install.sh again)
+  when the unit lacks that line.
 
 ## 17. My list, tags and ADHD support
 **My list** (`nextbox/mylist.py`): every person's built-in to-do list. Built-in task ids look like

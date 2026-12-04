@@ -171,7 +171,7 @@ def _copy_to(data_dir, args) -> int:
     return 0
 
 
-def _db(data_dir, args) -> int:
+def _db(data_dir, args, settings=None) -> int:
     from . import dbtools
     practice = getattr(args, "practice", False)
     try:
@@ -209,8 +209,17 @@ def _db(data_dir, args) -> int:
             print("  " + ", ".join(f"{k} {v}" for k, v in counts.items() if v))
             print('Try:  nextbox db sql --practice "SELECT username, role, household_id FROM users"')
         elif args.db_cmd == "backup":
-            for line in dbtools.backup(data_dir, keep=args.keep).words():
+            # --to wins; otherwise NEXTBOX_BACKUP_TO in .env (how the nightly backup gets one, SPEC §16)
+            from_env = args.to is None
+            to = settings.backup_to if from_env and settings else args.to
+            report = dbtools.backup(data_dir, keep=args.keep, to=to or None, to_later=from_env,
+                                    hosted=bool(settings and settings.hosted))
+            for line in report.words():
                 print(line)
+            if report.copy_error:
+                where = " (the second folder, NEXTBOX_BACKUP_TO in .env)" if from_env else ""
+                print(f"error: no second copy{where}: {report.copy_error}", file=sys.stderr)
+                return 1
         return 0
     except PermissionError as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -389,6 +398,9 @@ def main(argv: list[str] | None = None) -> int:
     bk = dbs.add_parser("backup", help="save a checked copy of the real database in the data folder's backups/")
     bk.add_argument("--keep", type=int, default=None, metavar="N",
                     help="afterwards keep only the newest N copies there (the nightly timer uses 14)")
+    bk.add_argument("--to", default=None, metavar="DIR",
+                    help="also put a checked copy in DIR, on another disk, a USB stick or a synced folder "
+                         "(--keep applies there too). Without it: NEXTBOX_BACKUP_TO in .env, if set")
     cp = dbs.add_parser("copy-to", help="copy everything into another, empty database: PostgreSQL at home or at a "
                                         "hosting company (scripts/cloud-migrate.sh, DEPLOY.md)")
     cp.add_argument("url", help="postgresql://user:password@host/nextbox, or - to read it from stdin (it holds "
@@ -469,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
     dry = args.dry_run or None
 
     if args.cmd == "db":
-        return _db(settings.data_dir, args)
+        return _db(settings.data_dir, args, settings)
     if args.cmd == "invite":
         admin = accounts.protected() or accounts.owner() or "cli"
         try:

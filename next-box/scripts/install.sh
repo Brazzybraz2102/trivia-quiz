@@ -118,6 +118,13 @@ EOF
 # A checked copy of the database every night, kept in ~/.local/share/nextbox/backups (the newest 14; SPEC §16).
 # Written here but never turned on by a script: nothing runs on its own until Mike turns it on himself, with
 # the one command install.sh prints at the end. The service runs `nextbox db backup --keep 14` once per start.
+# NEXTBOX_BACKUP_TO in .env (optional: a folder on another disk, a USB stick or a synced folder) makes that same
+# command put a second checked copy there too; the service is then allowed to write in that folder as well.
+# Next Box reads the setting itself (a place, never a secret) and nothing here shows it.
+BACKUP_RW="$(NEXTBOX_ENV_FILE="$HERE/.env" .venv/bin/python -c 'from nextbox.config import load_settings
+from nextbox.dbtools import backup_unit_line
+s = load_settings()
+print(backup_unit_line(s.backup_to, s.data_dir))' 2>/dev/null || true)"
 cat > "$UNIT_DIR/nextbox-backup.service" <<EOF
 [Unit]
 Description=Next Box: a checked copy of the database (nextbox db backup)
@@ -132,6 +139,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=%h/.local/share/nextbox
+$BACKUP_RW
 EOF
 cat > "$UNIT_DIR/nextbox-backup.timer" <<EOF
 [Unit]
@@ -181,6 +189,9 @@ if command -v ufw >/dev/null && { sudo -n ufw status 2>/dev/null | grep -q "Stat
 fi
 if systemctl --user is-enabled --quiet nextbox-backup.timer 2>/dev/null; then
   echo "Daily backups are on: a checked copy of the database every night, in ~/.local/share/nextbox/backups."
+  if [[ -n "$BACKUP_RW" ]]; then
+    echo "Each one is also copied to the second folder set in .env (NEXTBOX_BACKUP_TO)."
+  fi
 else
   echo "Daily backups are off. For a checked copy of the database every night (the newest 14 kept, in"
   echo "~/.local/share/nextbox/backups), turn them on with:  systemctl --user enable --now nextbox-backup.timer"

@@ -241,9 +241,16 @@ one first.
 After a week with no problems: `~/.local/share/nextbox/app/scripts/move-out.sh --forget` deletes the old data
 folder, the code, the service and the hotkey from the home server, and offers to remove the tunnel program. The
 `.env` goes with it: copy `ANTHROPIC_API_KEY` to Render first if you haven't (step 2: `cloud-migrate.sh --copy
-anthropic`, then service → Environment → Edit). Do keep one backup
-somewhere: before `--forget`, `~/.local/share/nextbox/app/.venv/bin/nextbox db backup` makes a copy in
-`~/.local/share/nextbox/backups/`; move that file to another disk.
+anthropic`, then service → Environment → Edit).
+
+Before `--forget`, keep one backup off this computer, because `--forget` deletes the data folder and the
+backups in it. Plug in a USB stick, then (put your stick's name in place of `USB`; a name with spaces needs the
+quotes):
+```bash
+~/.local/share/nextbox/app/.venv/bin/nextbox db backup --to "/media/$USER/USB/nextbox"
+```
+It makes a checked copy and puts a second, checked copy on the stick; wait for the `Copied to ... and checked`
+line before you unplug it. The stick then holds everyone's lists and journal pages, so keep it somewhere safe.
 
 ## 8. When something doesn't work
 - **Live, but the page says 503 or waits a long time.** A Free service waking up: wait a minute and try again. If
