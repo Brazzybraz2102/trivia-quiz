@@ -70,6 +70,8 @@ def _backup_checks(settings: Settings, say) -> None:
     else:
         say(OK, f"last backup copy: {_days_ago(age)} ({copies[0].name}, in {where})")
     state = _timer_state()
+    if settings.backup_to:
+        _second_folder_checks(settings, state, say)
     if state == "no-systemd":
         return  # no background service here either, so there's no timer to turn on
     if state == "enabled":
@@ -83,6 +85,37 @@ def _backup_checks(settings: Settings, say) -> None:
     else:
         say(NOTE, "daily backups aren't set up yet",
             f"run ~/.local/share/nextbox/app/scripts/install.sh again (it adds them, off), then: {BACKUP_ON}")
+
+
+def _backup_unit():
+    """The nightly backup's service file, as scripts/install.sh writes it."""
+    from pathlib import Path
+    return Path.home() / ".config" / "systemd" / "user" / "nextbox-backup.service"
+
+
+def _second_folder_checks(settings: Settings, timer: str, say) -> None:
+    """NEXTBOX_BACKUP_TO (a folder on another disk): is it there, when did a copy last land there, and may the
+    nightly backup write there (install.sh allows it by name; a later .env change needs install.sh again)."""
+    from pathlib import Path
+    from .dbtools import backup_unit_line, list_backups
+    folder = Path(settings.backup_to).expanduser()
+    fix_now = "make one now: .venv/bin/nextbox db backup (it puts a copy in both folders)"
+    if not folder.is_dir():
+        say(NOTE, f"the second backup folder isn't there: {folder} (NEXTBOX_BACKUP_TO in .env)",
+            f"plug in the disk or USB stick it's on, then {fix_now}")
+        return
+    copies = list_backups(folder)
+    if copies:
+        age = (time.time() - copies[0].stat().st_mtime) / 86400
+        say(OK, f"last copy in the second backup folder: {_days_ago(age)} ({copies[0].name}, in {folder})")
+    else:
+        say(NOTE, f"no copy in the second backup folder yet ({folder})", fix_now)
+    if timer in ("enabled", "disabled"):
+        unit = _backup_unit()
+        with contextlib.suppress(OSError):
+            if backup_unit_line(settings.backup_to) not in unit.read_text():
+                say(NOTE, "the nightly backup isn't allowed to write in the second backup folder yet",
+                    "run ~/.local/share/nextbox/app/scripts/install.sh again (it reads NEXTBOX_BACKUP_TO from .env)")
 
 
 def _last_error() -> str:

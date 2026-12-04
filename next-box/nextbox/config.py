@@ -48,6 +48,9 @@ class Settings:
     hosted: bool = False
     # NEXTBOX_FORWARDED_ALLOW_IPS; hosted, HOSTED_FORWARDED_ALLOW_IPS when it isn't set
     forwarded_allow_ips: str = DEFAULT_FORWARDED_ALLOW_IPS
+    # NEXTBOX_BACKUP_TO: a folder on another disk (or a synced folder) where `nextbox db backup` and the nightly
+    # backup also put each copy, as if --to were given (SPEC §16). A place, never a secret.
+    backup_to: str = ""
 
     def redacted(self) -> dict:
         """Safe to print: never includes secret values."""
@@ -127,4 +130,5 @@ def load_settings(env_file: Path | None = None) -> Settings:
         hosted=hosted,
         forwarded_allow_ips=((e("NEXTBOX_FORWARDED_ALLOW_IPS") or "").strip()
                              or (HOSTED_FORWARDED_ALLOW_IPS if hosted else DEFAULT_FORWARDED_ALLOW_IPS)),
+        backup_to=(e("NEXTBOX_BACKUP_TO") or "").strip(),
     )

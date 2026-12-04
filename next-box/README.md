@@ -556,9 +556,33 @@ systemctl --user disable --now nextbox-backup.timer    # off again
 are on, and the one command to turn them on. If they're on and no copy was made for two days, it
 says so as a problem.
 
-The copies live in `~/.local/share/nextbox/backups/` (readable only by you). Now and then copy the
-newest one to another disk or a USB stick: a backup on the same disk doesn't help when that disk
-dies. A copy holds everyone's lists, journal pages and photos, so keep it as private as the
+The copies live in `~/.local/share/nextbox/backups/` (readable only by you). A backup on the same
+disk doesn't help when that disk dies, so put a second copy somewhere else: another disk, a USB
+stick, or a folder that syncs to the cloud (Dropbox, Google Drive, Nextcloud):
+```bash
+.venv/bin/nextbox db backup --to "/media/mike/My USB/nextbox"
+```
+It makes the folder if it's missing, copies the backup there, checks the copy is the same, byte for
+byte, and says so (`Copied to ... and checked`). With `--keep 14` it also keeps only the newest 14
+copies in that folder; it never touches any other file there. It refuses a folder inside Next Box's
+own folder, the whole disk (`/`), a folder it can't write in, and a USB stick that isn't plugged in,
+and tells you why in one sentence.
+
+To have the nightly backup do this too, add one line to `.env` (it's a folder, not a password), then
+run `scripts/install.sh` again so the nightly backup is allowed to write there:
+```
+NEXTBOX_BACKUP_TO=/media/mike/My USB/nextbox
+```
+If the USB stick is unplugged one night, that night's copy is still made in `backups/`, and
+`nextbox doctor` tells you the second folder isn't there. A folder name with spaces is fine.
+
+At a hosting company (`NEXTBOX_HOSTED=1`, DEPLOY.md), `nextbox db backup` still works, but it says
+the folder there is temporary: the server's disk is emptied on every restart and deploy, and the
+hosting company keeps the database itself. Render's paid databases come with their own backups
+(**unverified**: check the database's page on Render). There's no nightly timer there, and doctor
+says nothing about backups.
+
+A copy holds everyone's lists, journal pages and photos, so keep it as private as the
 computer itself. It does **not** hold `secret.key` (the file that unlocks everyone's linked-app
 passwords): back up the whole `~/.local/share/nextbox` folder once to have that too. To put a copy
 back, see `DATABASE.md` → Backups.
