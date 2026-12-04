@@ -95,6 +95,8 @@ See `DATABASE.md` lesson 13.
 .venv/bin/nextbox --dry-run today        # prints a PNG path; open it to see the label
 xdg-open "$(.venv/bin/nextbox --dry-run --json today | python3 -c 'import sys,json;print(json.load(sys.stdin)["png"])')"
 ```
+After a code change, `scripts/check.sh` runs every test Next Box has (about 10 minutes), previews only: nothing
+prints and nothing leaves this PC. The same checks run on GitHub for every change.
 
 ### 5. Add your printer, then the first real print
 Sign in to the web app as the admin, then **Settings → Add a printer and follow the steps**:

@@ -1,7 +1,8 @@
 # Next Box's checks, run by GitHub on every push and pull request that touches next-box/: the Python tests on
-# SQLite and on PostgreSQL, then the browser tests (a headless Chromium against a throwaway Next Box that only makes
-# previews). The same three steps as next-box/scripts/check.sh. Nothing here prints or reaches a real printer,
-# Anthropic or a real database: the tests have fakes for all of those.
+# SQLite (with the computer's clock on UTC, and again on New York time, the two clocks a home PC and a host run on),
+# on PostgreSQL, then the browser tests (a headless Chromium against two throwaway Next Boxes that only make
+# previews: one as at home, one as at a hosting company). The same steps as next-box/scripts/check.sh. Nothing here
+# prints or reaches a real printer, Anthropic or a real database: the tests have fakes for all of those.
 name: Next Box
 on:
   push:
@@ -19,9 +20,16 @@ defaults:
     working-directory: next-box
 jobs:
   python:
-    name: Python tests (SQLite, then PostgreSQL)
+    # Two runs side by side, one per clock. The PostgreSQL run happens once, in the UTC one.
+    name: Python tests (clock ${{ matrix.clock }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        clock: ["UTC", "America/New_York"]
+    env:
+      TZ: ${{ matrix.clock }}
     services:
       postgres:
         image: postgres:16
@@ -39,21 +47,23 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: next-box/constraints.txt
-      - name: Install Next Box with its test extras
+      - name: Install Next Box with its test extras (heic too, so the iPhone photo tests run)
         run: |
           python -m venv .venv
           .venv/bin/pip install -q --upgrade pip
-          .venv/bin/pip install -q -c constraints.txt -e '.[dev,postgres]'
+          .venv/bin/pip install -q -c constraints.txt -e '.[dev,postgres,heic]'
       - name: Python tests on SQLite
         run: .venv/bin/python -m pytest -q -p no:cacheprovider
       - name: The PostgreSQL practice twin the backup lesson restores into
+        if: matrix.clock == 'UTC'
         run: PGPASSWORD=nbtest createdb -h 127.0.0.1 -U nbtest nbtest_practice
       - name: Python tests on PostgreSQL
+        if: matrix.clock == 'UTC'
         env:
           DATABASE_URL: postgresql://nbtest:nbtest@127.0.0.1/nbtest
         run: .venv/bin/python -m pytest -q -p no:cacheprovider
   browser:
-    name: Browser tests (Chromium)
+    name: Browser tests (Chromium, at home and hosted)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -75,8 +85,10 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npx playwright install --with-deps chromium
-      - name: Browser tests
-        run: scripts/browser-tests.sh
+      - name: Browser tests against a Next Box at home
+        run: scripts/browser-tests.sh --project=home
+      - name: Browser tests against a Next Box at a hosting company
+        run: scripts/browser-tests.sh --project=hosted
       - name: Keep the screenshots and traces of anything that failed
         if: failure()
         uses: actions/upload-artifact@v4

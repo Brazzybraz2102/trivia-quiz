@@ -1,7 +1,22 @@
+from pathlib import Path
+
 import pytest
 
 from nextbox.auth import Accounts, AuthError
 from nextbox.cli import main
+
+
+def test_the_real_password_hash_cost_is_unchanged_and_tests_only_lower_it(tmp_path):
+    """Sign-ins hash with scrypt n=2**14 (about 45 ms). The suite lowers n for its own accounts (conftest
+    quick_password_hashes) because it hashes thousands of times; this is the pin that the real setting stayed, and
+    that a hash made at the real cost still verifies in the same process."""
+    from nextbox import auth
+    assert auth._SCRYPT["n"] == 2 ** 4  # the fixture is on in this process
+    assert '_SCRYPT = {"n": 2**14, "r": 8, "p": 1, "dklen": 32}' in Path(auth.__file__).read_text()  # as shipped
+    auth._SCRYPT["n"] = 2 ** 14  # the fixture's monkeypatch puts the test setting back when this test ends
+    a = Accounts(tmp_path)
+    a.set_password("mike", "long enough", create=True)
+    assert a.verify("mike", "long enough") and not a.verify("mike", "wrong one!")
 
 
 def test_password_rules(tmp_path):

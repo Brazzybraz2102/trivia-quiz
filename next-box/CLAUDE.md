@@ -70,12 +70,17 @@ scripts/browser-tests.sh               # the web app in a real headless Chromium
 scripts/check.sh                       # all of the above tests in one go: run it before a commit (CI runs the same)
 ```
 Browser tests (`tests/browser/*.spec.js`, run by `scripts/browser-tests.sh`): a throwaway Next Box from
-`tests/browser/serve.py` (temp data folder, `NEXTBOX_DRY_RUN=1`, no printer, no AI key, its own accounts in
-`accounts.json`), and `helpers.js` fails any test whose page asks for anything off that server. They cover the
-screens people use every day (sign-in, My list, Print previews, Journal, Settings); a change to a screen's ids or
-words in `web/index.html`/`web/app.js` must keep them green, and `server.py`/`app.js` are restructured only behind
-them. `tests/test_browser_suite.py` pins their safety rules from the Python side. Never run `playwright install`
-in a test or script; the runner only says how.
+`tests/browser/serve.py` (temp data folder, `NEXTBOX_DRY_RUN=1`, no printer, no AI key, a stand-in read-back for
+Snap like the Python tests' `create_app(vision=...)`, its own accounts in `accounts.json`), and `helpers.js` fails
+any test whose page asks for anything off that server or throws an error (a spec that throws on purpose says so
+with `pageErrors.allow`). Every spec runs twice, against a Next Box at home and one at a hosting company
+(`serve.py --hosted`, the `home` and `hosted` projects in `playwright.config.js`; `hosted.spec.js` is hosted-only).
+They cover the screens people use every day (sign-in, My list, Print previews, Snap, Friends, Journal, Settings)
+and the error net in `app.js` (`errorNet`: one sentence in the toast, the detail in the console only); a change to
+a screen's ids or words in `web/index.html`/`web/app.js` must keep them green, and `server.py`/`app.js` are
+restructured only behind them. `tests/test_browser_suite.py` pins their safety rules from the Python side, and
+checks the GitHub Actions workflow (`.github/workflows/next-box.yml` at the repo root) runs the same steps as
+`scripts/check.sh`. Never run `playwright install` in a test or script; the runner only says how.
 
 Layout: `nextbox/render.py`. Print paths: `nextbox/jobs.py`, which the CLI and the server share.
 Read-back: `nextbox/scan.py`. Connections: `nextbox/connections.py` + `nextbox/vault.py`.

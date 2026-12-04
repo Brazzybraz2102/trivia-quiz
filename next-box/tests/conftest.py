@@ -140,6 +140,16 @@ def no_desktop_notifications(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def quick_password_hashes(monkeypatch):
+    """Passwords are hashed with scrypt at a cost meant for a real sign-in (auth._SCRYPT, n=2**14: about 45 ms a
+    hash). The suite makes and signs in accounts over two thousand times, close to a quarter of its running time,
+    so tests hash at the lightest setting. Only this process: a Next Box started as a subprocess (serve.py, the CLI)
+    hashes at the real cost, and its accounts are its own. test_auth pins the real setting."""
+    from nextbox import auth
+    monkeypatch.setitem(auth._SCRYPT, "n", 2 ** 4)
+
+
+@pytest.fixture(autouse=True)
 def no_anthropic_key(monkeypatch):
     """Tests never reach Anthropic: they use a fake vision and a fake coach, and a key in the
     developer's environment is hidden from them."""

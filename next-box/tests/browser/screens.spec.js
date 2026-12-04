@@ -30,11 +30,15 @@ test("a setting saves and is still set after the page loads again", async ({ pag
   await expect(toast(page)).toHaveText("Saved");
 });
 
-test("Snap says the AI key is missing instead of offering to read a photo", async ({ page }) => {
+test("Snap is ready (the test server's stand-in read-back); the AI helpers say the key is missing", async ({ page }) => {
   await signIn(page, "sam");
   await openTab(page, "scan");
-  await expect(page.locator("#snapNoKey")).toBeVisible();
-  await expect(page.locator("#snapNoKey")).toContainText(/AI key/);
+  await expect(page.locator("#snapNoKey")).toBeHidden();
+  await expect(page.locator("#snapCam")).toBeEnabled();
+  await openTab(page, "journal");  // Look back on my week needs the real AI key, and there is none here
+  await expect(page.locator("#lookNoKey")).toBeVisible();
+  await expect(page.locator("#lookNoKey")).toContainText(/AI key/);
+  await expect(page.locator("#lookAsk")).toBeHidden();
 });
 
 test("the superadmin sees the admin screens", async ({ page }) => {
