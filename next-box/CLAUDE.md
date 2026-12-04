@@ -71,7 +71,8 @@ DATABASE_URL=postgresql://... .venv/bin/python -m pytest -q   # same suite on Po
 .venv/bin/nextbox status
 systemctl --user restart nextbox       # after code changes, if the service is installed
 scripts/browser-tests.sh               # the web app in a real headless Chromium (tests/browser, node Playwright), previews only
-scripts/check.sh                       # all of the above tests in one go: run it before a commit (CI runs the same)
+scripts/check.sh                       # every check, in CI's order: SQLite on UTC and New York time, PostgreSQL
+                                       # when DATABASE_URL is set, browser at home and hosted. Run it before a commit
 ```
 Browser tests (`tests/browser/*.spec.js`, run by `scripts/browser-tests.sh`): a throwaway Next Box from
 `tests/browser/serve.py` (temp data folder, `NEXTBOX_DRY_RUN=1`, no printer, no AI key, a stand-in read-back for
@@ -91,4 +92,6 @@ Read-back: `nextbox/scan.py`. Connections: `nextbox/connections.py` + `nextbox/v
 Tests use `FakeTodoist`, a fake vision function (`create_app(vision=...)`), a fake coach
 (`create_app(coach=...)`) and a real in-process Radicale server for CalDAV. They never reach Anthropic
 (a conftest fixture hides any `ANTHROPIC_API_KEY` in your environment), and a fixture fails the test if
-anything tries to reach the printer.
+anything tries to reach the printer. They hash passwords at a low cost (conftest `quick_password_hashes`;
+`tests/test_auth.py` pins the real one), and a test that copies into a second PostgreSQL database uses the test
+database's `_practice` twin (`conftest.spare_postgres_url`), never a fixed name.

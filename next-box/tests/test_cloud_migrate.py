@@ -2,7 +2,7 @@
 refusal of a database with data, pictures, counts, never the address), scripts/cloud-migrate.sh (valid bash, a stub
 run that never shows the address, the next steps) and the pins DEPLOY.md and README must keep.
 
-On PostgreSQL (DATABASE_URL set) the target is the nbmove3 database, emptied first; on SQLite it's a fresh file."""
+On PostgreSQL (DATABASE_URL set) the target is the test database's practice twin, emptied first; on SQLite it's a fresh file."""
 from __future__ import annotations
 
 import io
@@ -19,6 +19,8 @@ from sqlalchemy import create_engine, inspect, insert, select, text
 from nextbox import cli, db, dbtools
 from nextbox.auth import Accounts
 
+from conftest import spare_postgres_url
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 SCRIPT = PROJECT_DIR / "scripts" / "cloud-migrate.sh"
 PG = os.environ.get("DATABASE_URL", "")
@@ -28,9 +30,9 @@ PHOTO, DRAWING, PNG = b"\xff\xd8\xff\xe0 a jpeg" * 300, b"\x89PNG 1-bit drawing"
 
 
 def target_url(tmp_path: Path) -> str:
-    """Where the copy goes: nbmove3 on PostgreSQL (its tables dropped first), else a new SQLite file."""
+    """Where the copy goes: the practice twin on PostgreSQL (its tables dropped first), else a new SQLite file."""
     if PG:
-        url = PG.rpartition("/")[0] + "/nbmove3"
+        url = spare_postgres_url(PG)
         db.metadata.drop_all(db.database(url))
         db.forget_engine(url)
         return url
@@ -154,7 +156,8 @@ def test_copy_moves_every_table_with_its_pictures_and_reports_counts(home, tmp_p
         assert re.search(r"friend_notes\s+1\n", out) and re.search(r"tickets\s+1\n", out)
         assert re.search(r"events\s+1\n", out) and re.search(r"server_settings\s+\d+\n", out)
         assert "(nothing in: " in out and "scans" in out and "total" in out
-        assert "nbtest" not in out and "nbmove3" not in out and "cloud.db" not in out  # never the address
+        assert "cloud.db" not in out and "_practice" not in out  # never the address
+        assert not PG or PG.rpartition("/")[2].partition("?")[0] not in out
 
         assert {u["username"] for u in Accounts(target).all_users()} == {"mike", "sam", "lee"}
         assert rows(target, db.journal)[0]["photo"] == PHOTO

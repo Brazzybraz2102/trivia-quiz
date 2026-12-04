@@ -85,6 +85,18 @@ def dump(data_dir, *, skip: tuple = ()) -> str:
                      for t in db.metadata.tables if t not in skip)
 
 
+def spare_postgres_url(url: str = "") -> str:
+    """A second PostgreSQL database for tests that copy from the test database into another one: the test
+    database's own practice twin (DATABASE_URL's name + "_practice", which CI and every local test database have).
+    Never a fixed name, so two people running the suite on different test databases never copy into each other's,
+    and never DATABASE_URL itself, so a copy never lands on its own source."""
+    import os
+
+    base, _, name = (url or os.environ["DATABASE_URL"]).rpartition("/")  # pass it when a test took it out of os.environ
+    name, q, query = name.partition("?")
+    return f"{base}/{name}_practice{q}{query}"
+
+
 @pytest.fixture(autouse=True)
 def fresh_database():
     """SQLite: every test has its own temp data dir. PostgreSQL (DATABASE_URL set): one shared

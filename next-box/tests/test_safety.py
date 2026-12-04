@@ -467,6 +467,21 @@ def test_release_names_one_branch_and_nothing_in_the_code_bakes_it_in():
     assert hits == ["RELEASE"]
 
 
+def test_every_copy_of_the_branch_typed_out_for_people_names_the_one_in_release():
+    """README, DEPLOY.md and render.yaml write the branch out on purpose (a PC with nothing on it yet can't read
+    RELEASE). When RELEASE changes, this fails until each of those copies says the same."""
+    repo = "brazzybraz2102/trivia-quiz"
+    readme = (PROJECT_DIR / "README.md").read_text()
+    clones = re.findall(rf"git clone (?:--depth 1 )?-b (\S+) https://github\.com/{repo}\.git", readme)
+    raw = re.findall(rf"raw\.githubusercontent\.com/{repo}/(\S+?)/next-box/", readme)
+    assert len(clones) >= 2 and len(raw) >= 2  # the install and new-PC lines; the two movecheck.py lines
+    deploy = re.findall(r"Set the \*\*branch\*\* to\s+`([^`]+)`", (PROJECT_DIR / "DEPLOY.md").read_text())
+    render = (PROJECT_DIR / "render.yaml").read_text()
+    blueprint = re.findall(r"the trivia-quiz repo, branch (\S+?)\)", render) + re.findall(r"^\s+branch: (\S+)", render, re.M)
+    assert len(deploy) == 1 and len(blueprint) == 2
+    assert set(clones + raw + deploy + blueprint) == {BRANCH}
+
+
 @pytest.mark.parametrize("bad", ["", "\n", "   \n", "-q", "--upload-pack=evil", "a..b", "a b", "x;rm -rf ~", "café", "a\tb"])
 def test_release_branch_refuses_anything_but_a_plain_name(tmp_path, bad):
     f = tmp_path / "RELEASE"

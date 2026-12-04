@@ -46,11 +46,15 @@ async function signIn(page, name) {
   await base.expect(page.locator("#appShell")).toBeVisible();
 }
 
-// The round button, top right → Sign out. Back on the sign-in screen, ready for the next person.
+// The round button, top right → Sign out. Back on the sign-in screen, ready for the next person. Signing out
+// loads the page again (app.js startOver), and the sign-in screen shows a moment before that reload starts, so
+// wait for the reload itself: a page.goto right after would otherwise race it ("interrupted by another navigation").
 async function signOut(page) {
   await page.click("#meBtn");
   await base.expect(page.locator("#meDialog")).toHaveAttribute("open", "");
+  const reloaded = page.waitForEvent("load");
   await page.click("#meDialog [data-me=signout]");
+  await reloaded;
   await base.expect(page.locator("#login")).toBeVisible();
 }
 

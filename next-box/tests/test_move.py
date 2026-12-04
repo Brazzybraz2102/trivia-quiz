@@ -33,7 +33,7 @@ from nextbox.printers import Printers
 from nextbox.store import Store
 from nextbox.vault import Vault
 
-from conftest import SAMPLE, FakeTodoist
+from conftest import SAMPLE, FakeTodoist, spare_postgres_url
 
 PG = os.environ.get("DATABASE_URL", "")
 PASS = "maple orbit candle seventeen"
@@ -274,7 +274,7 @@ def test_everything_moves_and_works_on_the_new_pc(old, tmp_path, no_printer_knoc
     assert "PRINTER_IP=192.168.68.110" in moved.splitlines()
 
     if PG:  # and scripts/setup-postgres.sh can take it back to PostgreSQL on the new PC
-        target = PG.rpartition("/")[0] + "/nbmove1"
+        target = spare_postgres_url(PG)
         db.metadata.drop_all(db.database(target))
         db.forget_engine(target)
         copied = dbtools.copy_database(url, target)

@@ -255,7 +255,7 @@ def test_render_yaml_parses_and_names_every_setting_the_hosted_server_needs():
     assert service["type"] == "web" and service["runtime"] == "docker" and service["name"] == "nextbox"
     assert service["rootDir"] == "next-box" and service["dockerfilePath"] == "./Dockerfile"
     assert service["healthCheckPath"] == "/health" and service["autoDeploy"] is True
-    assert service["branch"] == "claude/ticket-todoist-printer-nldz8a"
+    assert service["branch"] == (PROJECT_DIR / "RELEASE").read_text().strip()  # the one branch (tests/test_safety.py)
     assert service["plan"] in ("starter", "0.5c-512mb")  # the cheapest plan that never sleeps
     assert service["domains"] == ["nextbox.braznarkel.com"]
     env = {e["key"]: e for e in service["envVars"]}

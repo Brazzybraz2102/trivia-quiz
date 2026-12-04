@@ -76,6 +76,20 @@ def test_the_hosted_run_is_the_same_server_with_the_hosted_flag():
     assert '--hosted' in config and "webServer: [server(port, false), server(hostedPort, true)]" in config
 
 
+def test_the_hosted_and_preview_words_the_specs_expect_are_the_apps_own():
+    """The sentences hosted.spec.js and friends.spec.js wait for are the app's, word for word: each one typed into a
+    spec is in web/app.js, and the hosted print sentence is read from the page (helpers.js hostedSentence), which
+    is app.js PRINT_AWAY_HOSTED, itself pinned equal to jobs.PRINT_AWAY_HOSTED (tests/test_hosted.py)."""
+    app = (PROJECT_DIR / "web" / "app.js").read_text()
+    typed = re.findall(r'toHaveText\("([^"$`]+)"\)', (BROWSER / "hosted.spec.js").read_text())
+    typed += re.findall(r': "(This Next Box [^"]+)";', (BROWSER / "friends.spec.js").read_text())
+    assert len(typed) >= 4
+    for words in typed:
+        assert words in app, words
+    assert "page.evaluate(() => PRINT_AWAY_HOSTED)" in (BROWSER / "helpers.js").read_text()
+    assert jobs.PRINT_AWAY_HOSTED.startswith("This Next Box runs online")
+
+
 def test_the_accounts_are_test_only_and_one_is_the_superadmin():
     people = _people()
     assert sum(p["role"] == "superadmin" for p in people.values()) == 1

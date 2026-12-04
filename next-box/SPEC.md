@@ -162,9 +162,10 @@ Settings form.
 - **One release channel:** the one-line file `RELEASE` next to the code names the git branch this copy follows.
   `scripts/update.sh` and `scripts/move-out.sh` read it from the installed code, `config.release_branch()` reads it
   for the server's update check (`server.UPDATE_URL`), and all three accept only letters, digits and `. _ / -` (never
-  a leading `-` or `..`), so the name can't become a git or curl option. The lead flips it to `release` when that
-  branch exists. Render's branch is its own Blueprint setting (render.yaml, DEPLOY.md); a test keeps the branch name
-  out of scripts/ and nextbox/.
+  a leading `-` or `..`), so the name can't become a git or curl option. It changes to `release` once Mike
+  approves that branch. Render's branch is its own Blueprint setting (render.yaml, DEPLOY.md); a test keeps the branch
+  name out of scripts/ and nextbox/, and another fails until every copy typed out for people (README's install and
+  movecheck lines, DEPLOY.md, render.yaml) names the same branch as `RELEASE`.
 - **Retention:** tickets and scans older than `NEXTBOX_RETENTION_DAYS` (90) are pruned at startup
   and by `nextbox prune`.
 - **Dependencies:** pinned in `constraints.txt` (python-zeroconf and ifaddr for Set up a printer's search, §14). The installer also upgrades pip and setuptools.
