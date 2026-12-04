@@ -14,15 +14,6 @@ S="~/.local/share/nextbox/app/scripts"  # how hints name these scripts: the app 
 NB="$HERE/.venv/bin/nextbox"
 AUTOSTART="$HOME/.config/autostart/nextbox-tray.desktop"
 REPO=https://github.com/brazzybraz2102/trivia-quiz.git
-# The branch the new PC fetches: the one line of the RELEASE file next to the code (update.sh reads the same file).
-# Only a plain branch name is accepted, so nothing in it can become a git option or a path in the line printed below.
-BRANCH="$(head -n1 RELEASE 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
-if [[ -z "$BRANCH" || ! "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ || "$BRANCH" == -* || "$BRANCH" == *..* ]]; then
-  echo "The RELEASE file next to the code ($HERE/RELEASE) should hold one branch name (letters, digits, . _ / -),"
-  echo "and it doesn't, so nothing was changed. Run $S/update.sh after fixing that file, or get the code again"
-  echo "by hand (README, Install → 1. Get the code), then try again."
-  exit 1
-fi
 
 if [[ "$(id -u)" == 0 ]]; then
   echo "Don't run this with sudo or as root: Next Box belongs to you, not to root. Run it as yourself:"
@@ -200,6 +191,17 @@ case "${1:-}" in
   --forget) forget; exit $? ;;
   *) echo "Usage: $S/move-out.sh [--undo | --forget]"; exit 2 ;;
 esac
+
+# The branch the new PC fetches: the one line of the RELEASE file next to the code (update.sh reads the same file).
+# Read only here, after --undo and --forget, which don't need it (a broken RELEASE must never stop --undo).
+# Only a plain branch name is accepted, so nothing in it can become a git option or a path in the line printed below.
+BRANCH="$(head -n1 RELEASE 2>/dev/null | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' || true)"
+if [[ -z "$BRANCH" || ! "$BRANCH" =~ ^[A-Za-z0-9._/-]+$ || "$BRANCH" == -* || "$BRANCH" == *..* ]]; then
+  echo "The RELEASE file next to the code ($HERE/RELEASE) should hold one branch name (letters, digits, . _ / -),"
+  echo "and it doesn't, so nothing was changed. Run $S/update.sh after fixing that file, or get the code again"
+  echo "by hand (README, Install → 1. Get the code), then try again."
+  exit 1
+fi
 
 if "$NB" move marker show >/dev/null 2>&1; then
   # Moved away already: a second file has the lists from that day, not what was added on the new PC since.

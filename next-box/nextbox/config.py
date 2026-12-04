@@ -20,7 +20,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 # A name is letters, digits and . _ / - only (and never starts with "-" or holds ".."), so it can't smuggle an
 # option or a path into a git or curl command; the scripts apply the same rule.
 RELEASE_FILE = PROJECT_DIR / "RELEASE"
-RELEASE_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
+RELEASE_NAME = re.compile(r"^[A-Za-z0-9._/-]+\Z")
 
 DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1"  # uvicorn: whose X-Forwarded-* headers to believe (cli.py serve)
 # Hosted, the host's own proxies hand each request over from its private network. Trusting only those
@@ -79,11 +79,13 @@ def release_branch(path: Path | None = None) -> str:
     """The branch this copy follows for updates: the first line of RELEASE. A missing file or a name that isn't
     plainly a branch name is a ValueError with one sentence (callers decide what that means for them)."""
     path = path or RELEASE_FILE
+    # The first line exactly as the scripts read it (head -n1: up to a newline, and only a newline), trimmed of
+    # the same blanks their sed trims ([[:space:]]), so both sides always agree on whether RELEASE is usable.
     try:
-        lines = path.read_text().splitlines()
-    except OSError:
-        lines = []
-    name = lines[0].strip() if lines else ""
+        first = path.read_bytes().decode("utf-8").split("\n")[0]  # bytes: read_text would turn a lone CR into a newline
+    except (OSError, UnicodeDecodeError):
+        first = ""
+    name = first.strip(" \t\r\n\v\f")
     if not name or not RELEASE_NAME.match(name) or name.startswith("-") or ".." in name:
         raise ValueError(f"{path} should hold one branch name (letters, digits, . _ / -), and it doesn't.")
     return name

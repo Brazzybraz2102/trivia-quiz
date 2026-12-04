@@ -36,6 +36,26 @@ def check_public_url(url: str, what: str = "That address") -> str:
     return resolve_public(url, what)[0]
 
 
+NAT64 = ipaddress.ip_network("64:ff9b::/96")         # the well-known NAT64 prefix: the IPv4 address is the last 32 bits
+IPV4_COMPATIBLE = ipaddress.ip_network("::/96")     # the old IPv4-compatible form, ::a.b.c.d
+
+
+def is_public_ip(address: str) -> bool:
+    """A global address, and for the IPv6 forms that carry an IPv4 address inside them (::ffff:a.b.c.d, ::a.b.c.d,
+    NAT64 64:ff9b::a.b.c.d, 6to4 2002::/16, Teredo's server half) that IPv4 address must be global too, so a
+    private one can't come in wrapped (Python's is_global looks at the IPv6 prefix only)."""
+    ip = ipaddress.ip_address(address)
+    if not ip.is_global:
+        return False
+    if ip.version == 6:
+        inner = [ip.ipv4_mapped, ip.sixtofour, ip.teredo[0] if ip.teredo else None]
+        if ip in NAT64 or ip in IPV4_COMPATIBLE:
+            inner.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        if any(v4 is not None and not v4.is_global for v4 in inner):
+            return False
+    return True
+
+
 def resolve_public(url: str, what: str = "That address") -> tuple[str, str | None]:
     """check_public_url, plus the checked IP address to connect to, so the name can't point
     somewhere else a moment later (DNS rebinding). The IP is None when private servers are allowed."""
@@ -60,8 +80,7 @@ def resolve_public(url: str, what: str = "That address") -> tuple[str, str | Non
     except (socket.gaierror, UnicodeError) as exc:
         raise ProviderError(f"{what}: can't find {p.hostname}") from exc
     for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if not ip.is_global:
+        if not is_public_ip(info[4][0]):
             raise ProviderError(f"{what} points inside a private network, which Next Box doesn't allow. "
                                 "If it's on your home network, ask your Next Box owner.")
     # IPv4 first when there is one: not every home connection reaches IPv6 addresses.
@@ -84,9 +103,10 @@ _ADAPTER_SETTINGS = {
 def _pin_session(session):
     """Give a niquests session (CalDAV) a name table of its own in place of DNS (niquests' InMemoryResolver, on a
     fresh adapter with the old one's settings): it holds only the addresses guard_session checked, so the session
-    connects to those and nothing else, and a name the table doesn't know can't be reached at all. That includes
-    the certificate revocation lookups (OCSP, CRL) niquests makes on the side: they go through the same table, find
-    nothing and are skipped (niquests treats them as best-effort), so they can't be pointed anywhere either."""
+    connects to those and nothing else, and a name the table doesn't know can't be reached at all. Only the adapters
+    get the table: niquests' certificate revocation lookups (OCSP, CRL, best-effort) use the session's own resolver,
+    so they still run through the computer's normal DNS, to the responder the certificate authority named in the
+    certificate, and are not pinned (the CalDAV server can't choose that address without a CA signing it)."""
     from niquests.adapters import HTTPAdapter
     from niquests.packages.urllib3.contrib.resolver.in_memory import InMemoryResolver
     table = InMemoryResolver()

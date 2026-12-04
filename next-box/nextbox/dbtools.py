@@ -497,6 +497,8 @@ def check_backup_to(data_dir: Path, to: str | Path) -> Path:
     """The --to folder, made if it's missing, or ValueError with one plain sentence: never / itself, never inside
     the data folder (that goes wherever the data folder goes), never a disk that isn't plugged in, and it must
     take a file. Nothing is left there: the test file is deleted at once."""
+    if has_control(str(to).strip()):
+        raise ValueError(BACKUP_TO_CONTROL)
     folder = Path(str(to).strip()).expanduser().resolve()
     if folder == Path(folder.anchor):
         raise ValueError(f"--to can't be {folder} itself: pick a folder on the other disk, for example "
@@ -517,8 +519,11 @@ def check_backup_to(data_dir: Path, to: str | Path) -> Path:
     if not folder.is_dir():
         raise ValueError(f"{folder} is a file, not a folder: pick a folder")
     probe = folder / f".nextbox-write-test-{os.getpid()}"
+    with contextlib.suppress(OSError):  # a stale one, or something planted there: unlink never follows a link
+        os.unlink(probe)
     try:
-        probe.write_bytes(b"")
+        # A new file of its own or nothing: never follows a link someone put there, never truncates a file.
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
         probe.unlink()
     except OSError as exc:
         with contextlib.suppress(OSError):
@@ -528,6 +533,15 @@ def check_backup_to(data_dir: Path, to: str | Path) -> Path:
     return folder
 
 
+BACKUP_TO_CONTROL = ("the second backup folder's name has an invisible character in it (a line break, tab or other "
+                     "control character): type the folder name again")
+
+
+def has_control(text: str) -> bool:
+    """A control character (a line break, CR, tab, NUL, DEL ...): never part of a folder name Next Box accepts."""
+    return any(ord(c) < 32 or ord(c) == 127 for c in text)
+
+
 def backup_unit_line(to: str, data_dir: Path | None = None) -> str:
     """The line scripts/install.sh adds to nextbox-backup.service for NEXTBOX_BACKUP_TO: the service may write only
     in the data folder (ProtectSystem=strict), so the second folder is allowed by name. Quoted (a space in a folder
@@ -535,7 +549,7 @@ def backup_unit_line(to: str, data_dir: Path | None = None) -> str:
     copy in backups/ is still made. Empty when there's no second folder. With `data_dir`, the folder is made now
     if it can be (check_backup_to; a refusal is left for doctor and the backup itself to say)."""
     raw = str(to or "").strip()
-    if not raw or "\n" in raw:
+    if not raw or has_control(raw):  # systemd ends a line at CR too: no control character ever reaches the unit
         return ""
     if data_dir is not None:
         with contextlib.suppress(ValueError, OSError):
@@ -559,12 +573,15 @@ def copy_checked(src: Path, folder: Path) -> tuple[Path, int]:
     A copy that doesn't match is deleted and RuntimeError says so; the first copy is never touched."""
     m = BACKUP_NAMES.match(src.name)
     dest = folder / src.name
-    if dest.exists():
+    if os.path.lexists(dest):
         dest = _free_name(folder, f"nextbox-{m.group(1)}" if m else src.stem, src.suffix)
     part = folder / f".{dest.name}.partial"  # never named like a backup, so --keep never counts it
     try:
         size, want = src.stat().st_size, _sha256(src)
-        with open(src, "rb") as fi, open(part, "wb") as fo:
+        with contextlib.suppress(FileNotFoundError):  # a stale one, or a planted link: unlink removes the link itself
+            os.unlink(part)
+        # "x": a new file or nothing, so a link put there (a shared or synced folder) is never followed.
+        with open(src, "rb") as fi, open(part, "xb") as fo:
             shutil.copyfileobj(fi, fo, 1 << 20)
             fo.flush()
             os.fsync(fo.fileno())
@@ -578,17 +595,18 @@ def copy_checked(src: Path, folder: Path) -> tuple[Path, int]:
             part.chmod(0o600)
         os.replace(part, dest)
     except OSError as exc:
-        part.unlink(missing_ok=True)
+        if not isinstance(exc, FileExistsError):  # FileExistsError: what's there now isn't ours to delete
+            part.unlink(missing_ok=True)
         raise RuntimeError(f"couldn't copy it to {folder} ({exc.strerror or type(exc).__name__}); the copy in "
                            "backups/ is fine") from exc
     return dest, size
 
 
 def _free_name(folder: Path, stem: str, suffix: str) -> Path:
-    """nextbox-<stamp>.db, or -2, -3 ... when a copy was made the same second (never over a file)."""
+    """nextbox-<stamp>.db, or -2, -3 ... when a copy was made the same second (never over a file, nor a link)."""
     dest = folder / f"{stem}{suffix}"
     n = 2
-    while dest.exists():
+    while os.path.lexists(dest):
         dest = folder / f"{stem}-{n}{suffix}"
         n += 1
     return dest
@@ -603,6 +621,7 @@ def _sqlite_counts(conn: sqlite3.Connection) -> dict[str, int]:
 def _backup_sqlite(src: Path, dest: Path) -> tuple[int, int]:
     """One read transaction on the source: the counts and the copy see the same moment, whatever the server
     writes meanwhile. Then the copy is opened on its own and checked."""
+    _new_private_file(dest)
     try:
         with contextlib.closing(sqlite3.connect(src, isolation_level=None)) as s:
             s.execute("BEGIN")
@@ -627,16 +646,55 @@ def _backup_sqlite(src: Path, dest: Path) -> tuple[int, int]:
     return len(got), sum(got.values())
 
 
+def _new_private_file(dest: Path) -> None:
+    """Make `dest` as a new empty file only this user can read: never through a link planted there."""
+    try:
+        os.close(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    except OSError as exc:
+        raise RuntimeError(f"couldn't make {dest} ({exc.strerror or type(exc).__name__})") from exc
+
+
+def _conninfo_value(value) -> str:
+    """One libpq conninfo value, quoted ('...' with backslash and quote escaped) so nothing in it can split it."""
+    value = value[-1] if isinstance(value, tuple) else value
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def pg_dump_args(url: str) -> tuple[list[str], dict[str, str]]:
+    """pg_dump's command line and the extra environment for DATABASE_URL. Everything goes in one --dbname=<conninfo>
+    (so a database name can never be read as an option), with the URL's own settings such as sslmode=require and
+    sslrootcert (dropping them would let pg_dump fall back to sslmode=prefer). The password goes only in PGPASSWORD,
+    never on the command line."""
+    u = make_url(url)
+    query = dict(u.query)
+    password = query.pop("password", None)
+    if isinstance(password, tuple):
+        password = password[-1]
+    if u.password is not None:
+        password = u.password
+    parts = {}
+    if u.host or "host" not in query:
+        parts["host"] = u.host or "127.0.0.1"
+    if u.port or "port" not in query:
+        parts["port"] = u.port or 5432
+    if u.username:
+        parts["user"] = u.username
+    if u.database:
+        parts["dbname"] = u.database
+    parts.update(query)
+    conninfo = " ".join(f"{key}={_conninfo_value(value)}" for key, value in parts.items())
+    return ["pg_dump", "--no-owner", f"--dbname={conninfo}"], {"PGPASSWORD": password or ""}
+
+
 def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
     if not shutil.which("pg_dump"):
         raise RuntimeError("pg_dump isn't installed (sudo apt install postgresql-client)")
-    u = make_url(url)
-    env = {**os.environ, "PGPASSWORD": u.password or ""}  # never on the command line
+    args, extra = pg_dump_args(url)
+    env = {**os.environ, **extra}  # the password never on the command line
+    _new_private_file(dest)
     try:
         with open(dest, "w") as fh:
-            r = subprocess.run(["pg_dump", "--no-owner", "-h", u.host or "127.0.0.1", "-p", str(u.port or 5432),
-                                "-U", u.username or "", u.database or ""], stdout=fh, stderr=subprocess.PIPE,
-                               text=True, env=env, timeout=600)
+            r = subprocess.run(args, stdout=fh, stderr=subprocess.PIPE, text=True, env=env, timeout=600)
     except (OSError, subprocess.TimeoutExpired) as exc:
         dest.unlink(missing_ok=True)
         raise RuntimeError(f"pg_dump didn't finish ({type(exc).__name__})") from exc

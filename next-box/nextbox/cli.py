@@ -11,6 +11,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from sqlalchemy.exc import OperationalError
+
 from . import coach as coaching
 from . import jobs, printer, scan
 from .auth import Accounts, AuthError, default_prefs
@@ -22,6 +24,14 @@ from .printers import Printers
 from .providers import READY
 from .store import Store
 from .vault import Vault
+
+def database_down(hosted: bool) -> str:
+    """One plain sentence for a PostgreSQL that is down or unreachable, instead of a traceback (never the URL)."""
+    if hosted:
+        return ("Can't reach the database (DATABASE_URL in the host's environment settings). Is it running? "
+                "Check with: nextbox doctor")
+    return ("Can't reach the database (DATABASE_URL in .env). Is PostgreSQL running? "
+            "Check with: ~/.local/share/nextbox/app/.venv/bin/nextbox doctor")
 
 
 def _notify(title: str, body: str) -> None:
@@ -210,13 +220,16 @@ def _db(data_dir, args, settings=None) -> int:
             print('Try:  nextbox db sql --practice "SELECT username, role, household_id FROM users"')
         elif args.db_cmd == "backup":
             # --to wins; otherwise NEXTBOX_BACKUP_TO in .env (how the nightly backup gets one, SPEC §16)
+            # Hosted, NEXTBOX_BACKUP_TO means nothing (no .env, no USB stick there: HOSTED_NOTE says where backups
+            # are), so it's left alone; a typed --to still works.
             from_env = args.to is None
-            to = settings.backup_to if from_env and settings else args.to
-            report = dbtools.backup(data_dir, keep=args.keep, to=to or None, to_later=from_env,
-                                    hosted=bool(settings and settings.hosted))
+            hosted = bool(settings and settings.hosted)
+            to = settings.backup_to if from_env and settings and not hosted else args.to
+            report = dbtools.backup(data_dir, keep=args.keep, to=to or None, to_later=from_env, hosted=hosted)
             for line in report.words():
                 print(line)
             if report.copy_error:
+                sys.stdout.flush()  # the Saved lines first, also in the nightly service's journal (not a terminal)
                 where = " (the second folder, NEXTBOX_BACKUP_TO in .env)" if from_env else ""
                 print(f"error: no second copy{where}: {report.copy_error}", file=sys.stderr)
                 return 1
@@ -465,12 +478,16 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "clip":  # the hotkey has no terminal to show it in
                 _notify("Next Box", message)
             return MOVED_EXIT
-    if args.cmd == "doctor" and (args.doctor_json or args.json):
+    if args.cmd == "doctor":
         # Before anything opens the database: a database that's down is then one of its answers (with its
-        # fix), and the status icon still gets one JSON object, not a traceback.
+        # fix), not a traceback, and the status icon (--json) still gets one JSON object.
         from .doctor import run_doctor
-        return run_doctor(settings, None, as_json=True)
-    accounts = Accounts(settings.data_dir)
+        return run_doctor(settings, None, as_json=bool(args.doctor_json or args.json))
+    try:
+        accounts = Accounts(settings.data_dir)
+    except OperationalError:  # PostgreSQL is down or unreachable: one sentence, never a traceback (or the URL)
+        print(database_down(settings.hosted), file=sys.stderr)
+        return 1
     conns = Connections(settings, accounts, Vault(settings.data_dir))
     who = (args.user or accounts.owner() or "cli").lower()
     ctx = Context(settings=settings, store=Store(settings.data_dir), user=who,
@@ -493,9 +510,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Invite code: {code}  (works once, for {args.days} days)")
         print(f"They open the web app, tap 'Have an invite code?', and enter it. Link: /app/#join={code}")
         return 0
-    if args.cmd == "doctor":
-        from .doctor import run_doctor
-        return run_doctor(settings, accounts)
     if args.cmd == "add":
         if not accounts.get(who):
             print("Create your account first: nextbox user add <name>")

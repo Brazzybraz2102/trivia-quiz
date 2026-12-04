@@ -11,7 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import (JSON, BigInteger, Boolean, Column, Float, Index, Integer, LargeBinary, MetaData,
                         String, Table, Text, create_engine, event, inspect, text)
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 
 metadata = MetaData()
 
@@ -311,6 +311,22 @@ def _engine_url(root_or_url) -> str:
     return url
 
 
+PG_CONNECT_TIMEOUT = 5  # seconds to reach PostgreSQL before giving up (libpq's connect_timeout)
+PG_POOL_TIMEOUT = 10    # seconds to wait for a free pooled connection
+
+
+def postgres_engine(url: str) -> Engine:
+    """The PostgreSQL engine, with time limits: a database that accepts the connection but never answers (hung,
+    or behind a firewall that drops packets) is an error within seconds, not a wait for the operating system's
+    TCP timeout while /health and every other request hold a worker thread. A connect_timeout already in the
+    URL's query is kept."""
+    connect_args = {}
+    if "connect_timeout" not in make_url(url).query:
+        connect_args["connect_timeout"] = PG_CONNECT_TIMEOUT
+    return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10, pool_timeout=PG_POOL_TIMEOUT,
+                         connect_args=connect_args)
+
+
 def database(root_or_url) -> Engine:
     """The shared engine for a data dir (SQLite) or a URL. Creates tables on first use."""
     url = _engine_url(root_or_url)
@@ -328,7 +344,7 @@ def database(root_or_url) -> Engine:
                     cur.close()
                 path = Path(url.removeprefix("sqlite:///"))
             else:
-                engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10)
+                engine = postgres_engine(url)
                 path = None
             metadata.create_all(engine)
             _add_missing_columns(engine)

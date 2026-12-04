@@ -670,16 +670,31 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         return result
 
     # ----------------------------------------------------------- endpoints
+    health_check = threading.Lock()
+    health_last = {"ok": False}
+
     @app.get("/health")
     def health():
         """Alive, and the database answers one SELECT 1 through the app's own engine. Otherwise 503 {"ok": false} and
-        not a word more: a host asks every few seconds and shows nobody the answer, so there's nothing to explain."""
-        try:
-            with accounts.db.connect() as conn:
-                conn.execute(sql_text("SELECT 1"))
-        except Exception:
-            return JSONResponse({"ok": False}, status_code=503)
-        return {"ok": True}
+        not a word more: a host asks every few seconds and shows nobody the answer, so there's nothing to explain.
+        One check at a time: while one waits on a slow database (at most db.PG_CONNECT_TIMEOUT to connect, and a
+        short statement_timeout on PostgreSQL), the others get its last answer at once instead of piling up in the
+        worker threads every other request shares."""
+        if not health_check.acquire(blocking=False):
+            ok = health_last["ok"]
+        else:
+            try:
+                with accounts.db.connect() as conn:
+                    if conn.dialect.name == "postgresql":
+                        conn.execute(sql_text("SET LOCAL statement_timeout = 3000"))
+                    conn.execute(sql_text("SELECT 1"))
+                ok = True
+            except Exception:
+                ok = False
+            finally:
+                health_last["ok"] = ok
+                health_check.release()
+        return {"ok": True} if ok else JSONResponse({"ok": False}, status_code=503)
 
     TOO_MANY = "Too many tries. Wait {n} minutes, then try again. Forgot it? Ask your admin for a one-time password."
 

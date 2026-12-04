@@ -128,8 +128,12 @@ Settings form.
   does a DNS lookup of its own and a name that answers public once and private the next moment (DNS rebinding) can't
   bring it to the home network. The URL keeps the name, so the Host header and the TLS check are unchanged. `.ics`
   links do the same with httpx (`calendars._pinned`). `NEXTBOX_ALLOW_PRIVATE_URLS=1` at home skips the check and the
-  pin; hosted it is ignored, so hosted is always pinned. The pinned session's certificate revocation lookups (OCSP,
-  CRL; best-effort in niquests) find nothing in the table and are skipped. A proxy the computer is set up to use
+  pin; hosted it is ignored, so hosted is always pinned. The pin covers the CalDAV server only: niquests' certificate
+  revocation lookups (OCSP, CRL; best-effort) still run, through the computer's normal DNS, to the responder the
+  certificate authority named in the certificate, and are not pinned (the CalDAV server can't choose that address
+  without a certificate authority signing it). Addresses that carry an IPv4 address inside an IPv6 one (::ffff:,
+  ::a.b.c.d, NAT64 64:ff9b::, 6to4, Teredo) count as private when that IPv4 address is (`is_public_ip`).
+  A proxy the computer is set up to use
   (`HTTPS_PROXY`, the owner's setting) is looked up normally and added to the table (`_pin_proxy`); the proxy then
   connects onwards by name, so behind a proxy the pin covers only the hop to it.
 
@@ -158,11 +162,18 @@ Settings form.
   Google" is a redirect, not a form), nosniff, no-referrer.
 - **Health:** `GET /health` runs `SELECT 1` on the app's database engine and answers `{"ok": true}`; when that fails,
   503 `{"ok": false}` and not a word more (a host asks every few seconds and restarts a server that keeps failing; the
-  tray shows Offline). No sign-in.
+  tray shows Offline). No sign-in. It is never slow: the PostgreSQL engine (`db.postgres_engine`) gives up
+  connecting after `PG_CONNECT_TIMEOUT` (5 s, unless the URL sets its own connect_timeout) and waiting for a pooled
+  connection after 10 s, /health's SELECT 1 has a 3 s statement_timeout, and only one /health check runs at a time
+  (the others get its last answer at once), so a hung database is a 503, never a pile of waiting worker threads.
+  The CLI says the same in one sentence (`cli.database_down`) instead of a traceback; `nextbox doctor` opens the
+  database itself, so a database that's down is one of its ✗ lines.
 - **One release channel:** the one-line file `RELEASE` next to the code names the git branch this copy follows.
   `scripts/update.sh` and `scripts/move-out.sh` read it from the installed code, `config.release_branch()` reads it
   for the server's update check (`server.UPDATE_URL`), and all three accept only letters, digits and `. _ / -` (never
-  a leading `-` or `..`), so the name can't become a git or curl option. It changes to `release` once Mike
+  a leading `-` or `..`), so the name can't become a git or curl option. All three read the same first line (up to
+  the first newline only, so a CR in the middle makes the line unusable on both sides). move-out.sh checks it only
+  when it makes a move file: `--undo` and `--forget` work with a broken RELEASE. It changes to `release` once Mike
   approves that branch. Render's branch is its own Blueprint setting (render.yaml, DEPLOY.md); a test keeps the branch
   name out of scripts/ and nextbox/, and another fails until every copy typed out for people (README's install and
   movecheck lines, DEPLOY.md, render.yaml) names the same branch as `RELEASE`.
@@ -533,11 +544,18 @@ journal (§25), wins (§25), task_slides (§25), friend_codes, friendships, bloc
   disk isn't mounted (never made on the main disk in its place). `dbtools.copy_checked` copies to a hidden
   `.<name>.partial`, flushes it, compares size and SHA-256 with the first copy, and only then renames it to the
   same `nextbox-<stamp>` name (`-2` ... if taken there), 600 where the disk allows it; a mismatch deletes it.
+  Every file it makes (the write test, the `.partial`, the copy in backups/) is created new (O_EXCL, O_NOFOLLOW),
+  so a link someone put in a shared or synced folder is never followed. A folder name with a control character
+  (a line break, CR, tab ...) is refused (`dbtools.has_control`), and `backup_unit_line` never writes one into the
+  unit. pg_dump gets one `--dbname=<conninfo>` built from DATABASE_URL (with its sslmode, sslrootcert ...; the
+  password only in PGPASSWORD, `dbtools.pg_dump_args`).
   `--keep N` applies in DIR too, by the same name rule. From `.env` the folder is checked only after the first
   copy, so an unplugged USB stick at night still leaves that night's copy in backups/; either way a failed second
-  copy prints the first copy's lines, then an error, and exits 1.
+  copy prints the first copy's lines, then an error (stdout is flushed first, so the journal keeps that order),
+  and exits 1.
 - **Hosted** (`NEXTBOX_HOSTED=1`): `nextbox db backup` works but adds `dbtools.HOSTED_NOTE` (this folder is
-  temporary; the hosting company keeps the database). Render's paid database has its own backups (unverified).
+  temporary; the hosting company keeps the database), and ignores `NEXTBOX_BACKUP_TO` (no .env or USB stick there;
+  a typed `--to` still works). Render's paid database has its own backups (unverified).
   install.sh never runs there, so there's no timer, and doctor has no backup lines.
 - **The nightly timer**: `scripts/install.sh` writes `~/.config/systemd/user/nextbox-backup.service` (oneshot,
   `nextbox db backup --keep 14`, the same hardening as nextbox.service) and `nextbox-backup.timer`
