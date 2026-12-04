@@ -7,6 +7,7 @@ over its port as PORT, and the data folder is scratch space (the database is Pos
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
+# The one release channel: RELEASE (one line, next to the code) names the git branch this copy follows. The
+# server's update check reads the published version there, and scripts/update.sh and move-out.sh fetch it.
+# A name is letters, digits and . _ / - only (and never starts with "-" or holds ".."), so it can't smuggle an
+# option or a path into a git or curl command; the scripts apply the same rule.
+RELEASE_FILE = PROJECT_DIR / "RELEASE"
+RELEASE_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
 
 DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1"  # uvicorn: whose X-Forwarded-* headers to believe (cli.py serve)
 # Hosted, the host's own proxies hand each request over from its private network. Trusting only those
@@ -63,6 +70,20 @@ class Settings:
             "coach_model": self.coach_model,
             "hosted": self.hosted,
         }
+
+
+def release_branch(path: Path | None = None) -> str:
+    """The branch this copy follows for updates: the first line of RELEASE. A missing file or a name that isn't
+    plainly a branch name is a ValueError with one sentence (callers decide what that means for them)."""
+    path = path or RELEASE_FILE
+    try:
+        lines = path.read_text().splitlines()
+    except OSError:
+        lines = []
+    name = lines[0].strip() if lines else ""
+    if not name or not RELEASE_NAME.match(name) or name.startswith("-") or ".." in name:
+        raise ValueError(f"{path} should hold one branch name (letters, digits, . _ / -), and it doesn't.")
+    return name
 
 
 def app_version() -> str:

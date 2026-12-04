@@ -2,6 +2,7 @@
 an address someone types can't point Next Box at this computer or the home network."""
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import os
 import socket
@@ -67,12 +68,72 @@ def resolve_public(url: str, what: str = "That address") -> tuple[str, str | Non
     return url, next((i[4][0] for i in infos if i[0] == socket.AF_INET), infos[0][4][0])
 
 
+# The settings a niquests HTTPAdapter was made with (its __init__ keyword -> the attribute it keeps it in), so the
+# pinned adapter that replaces it behaves the same apart from where it gets its addresses.
+_ADAPTER_SETTINGS = {
+    "pool_connections": "_pool_connections", "pool_maxsize": "_pool_maxsize", "max_retries": "max_retries",
+    "pool_block": "_pool_block", "quic_cache_layer": "_quic_cache_layer", "disable_http1": "_disable_http1",
+    "disable_http2": "_disable_http2", "disable_http3": "_disable_http3", "source_address": "_source_address",
+    "disable_ipv4": "_disable_ipv4", "disable_ipv6": "_disable_ipv6", "happy_eyeballs": "_happy_eyeballs",
+    "keepalive_delay": "_keepalive_delay", "keepalive_idle_window": "_keepalive_idle_window",
+    "revocation_configuration": "_revocation_configuration", "allow_incoming_cookies": "_allow_incoming_cookies",
+    "tls_configuration": "_tls_configuration",
+}
+
+
+def _pin_session(session):
+    """Give a niquests session (CalDAV) a name table of its own in place of DNS (niquests' InMemoryResolver, on a
+    fresh adapter with the old one's settings): it holds only the addresses guard_session checked, so the session
+    connects to those and nothing else, and a name the table doesn't know can't be reached at all. That includes
+    the certificate revocation lookups (OCSP, CRL) niquests makes on the side: they go through the same table, find
+    nothing and are skipped (niquests treats them as best-effort), so they can't be pointed anywhere either."""
+    from niquests.adapters import HTTPAdapter
+    from niquests.packages.urllib3.contrib.resolver.in_memory import InMemoryResolver
+    table = InMemoryResolver()
+    for prefix in ("https://", "http://"):
+        old = session.get_adapter(prefix)
+        settings = {k: getattr(old, attr) for k, attr in _ADAPTER_SETTINGS.items() if hasattr(old, attr)}
+        session.mount(prefix, HTTPAdapter(resolver=table, **settings))
+        old.close()
+    return table
+
+
+def _pin_proxy(table, url: str, proxies) -> None:
+    """A proxy this computer is set up to use (HTTPS_PROXY and the like: the owner's setting, nobody typed it) is
+    looked up as usual and put in the table, so CalDAV still works behind it. The proxy then connects onwards by
+    name itself, so the pin covers only the hop to the proxy."""
+    if not proxies:
+        return
+    from niquests.utils import select_proxy
+    proxy = select_proxy(url, proxies)
+    host = urlparse(proxy).hostname if proxy else None
+    if not host:
+        return
+    with contextlib.suppress(OSError, UnicodeError, ValueError):
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        table.clear(host)
+        for info in infos:
+            table.register(host, info[4][0])
+
+
 def guard_session(session, what: str = "The server address") -> None:
-    """Check every request a requests/niquests session sends (CalDAV): redirects, links the server
-    hands back and discovery all go through here, not just the address the person typed."""
+    """Check every request a niquests session sends (CalDAV): redirects, links the server hands back and
+    discovery all go through here, not just the address the person typed. Unless private servers are allowed
+    (NEXTBOX_ALLOW_PRIVATE_URLS at home, never hosted), every request also connects to the IP address that
+    passed the check: the session gets its addresses from a table this fills (`_pin_session`), never from a
+    second DNS lookup, so a name that answers public once and private the next moment (DNS rebinding) can't
+    bring it to the home network. The URL keeps the name, so the Host header and the TLS check are as before."""
+    table = None if allow_private() else _pin_session(session)
     for adapter in set(session.adapters.values()):
         def send(request, *args, _send=adapter.send, **kwargs):
-            check_public_url(str(request.url), what)
+            url, ip = resolve_public(str(request.url), what)
+            if table is not None:
+                host = urlparse(url).hostname or ""
+                if ip is None:  # the setting changed under a running server: nothing to pin, so refuse
+                    raise ProviderError(f"{what} can't be checked right now. Try again in a minute.")
+                table.clear(host)
+                table.register(host, ip)
+                _pin_proxy(table, url, kwargs.get("proxies"))
             return _send(request, *args, **kwargs)
         adapter.send = send
 

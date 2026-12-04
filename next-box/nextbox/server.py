@@ -31,13 +31,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from sqlalchemy import text as sql_text
 
 from . import coach as coaching
 from . import discover, jobs, printer, quiz, render, scan, upkeep
 from . import friends as friendship
 from . import marks as mark_styles
-from .auth import PREF_HINTS, ROLES, Accounts, AuthError, default_prefs, rank
-from .config import PROJECT_DIR, app_version
+from .auth import INVITE_REQUIRED, PREF_HINTS, ROLES, Accounts, AuthError, default_prefs, rank
+from .config import PROJECT_DIR, app_version, release_branch
 from .connections import Builder, Connections, NotConnected
 from .events import Events, ServerSettings
 from .feedback import Feedback, FeedbackError
@@ -55,8 +56,20 @@ from .store import normalize_id
 from .vault import Vault
 
 WEB_DIR = PROJECT_DIR / "web"
-UPDATE_URL = ("https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/"
-              "claude/ticket-todoist-printer-nldz8a/next-box/pyproject.toml")
+
+
+def _update_url() -> str:
+    """Where the superadmin's update check reads the published version: pyproject.toml on the branch this copy
+    follows (the one line of the RELEASE file next to the code, config.release_branch; scripts/update.sh fetches
+    the same branch). No usable RELEASE file: no address, and the check says nothing is known."""
+    try:
+        branch = release_branch()
+    except ValueError:
+        return ""
+    return f"https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/{branch}/next-box/pyproject.toml"
+
+
+UPDATE_URL = _update_url()
 MAX_PHOTO_BYTES = 15 * 1024 * 1024
 MAX_UPLOAD_BYTES = 16 * 1024 * 1024  # a whole /scan request (the photo plus the form around it)
 MAX_BODY_BYTES = 256 * 1024          # every other request: the longest is a 20,000-character journal page
@@ -65,6 +78,11 @@ COOKIE = "nextbox_session"
 OAUTH_COOKIE = "nb_oauth"            # proves the browser finishing "Sign in with Google" is the one that started
 RESET_HOLD = 72 * 3600               # after an admin sets a one-time password: no data download or account delete
 STARTED = time.time()
+# Every page's Content-Security-Policy. Scripts, styles and requests come from this Next Box only; no page may
+# be framed, set a <base> address, embed a plug-in, or send a form anywhere but here (every form in web/ posts to
+# this server through app.js, or is a dialog; "Sign in with Google" is a redirect, not a form).
+CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
 # Journal photos and tickets: never kept by the browser, so after signing out on a shared phone
 # nobody can open them again from its history or cache.
 PRIVATE = {"Cache-Control": "no-store", "Vary": "Cookie"}
@@ -418,9 +436,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         if request.url.scheme == "https" or ctx.settings.hosted:
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
-        response.headers.setdefault("Content-Security-Policy",
-                                    "default-src 'self'; img-src 'self' data: blob:; "
-                                    "style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        response.headers.setdefault("Content-Security-Policy", CSP)
         return response
 
     key = ctx.settings.server_key
@@ -656,6 +672,13 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
     # ----------------------------------------------------------- endpoints
     @app.get("/health")
     def health():
+        """Alive, and the database answers one SELECT 1 through the app's own engine. Otherwise 503 {"ok": false} and
+        not a word more: a host asks every few seconds and shows nobody the answer, so there's nothing to explain."""
+        try:
+            with accounts.db.connect() as conn:
+                conn.execute(sql_text("SELECT 1"))
+        except Exception:
+            return JSONResponse({"ok": False}, status_code=503)
         return {"ok": True}
 
     TOO_MANY = "Too many tries. Wait {n} minutes, then try again. Forgot it? Ask your admin for a one-time password."
@@ -712,7 +735,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         if accounts.too_many_failures(client):
             raise HTTPException(429, "Too many tries. Wait 5 minutes, then try again.")
         if not body.invite.strip():
-            raise HTTPException(400, "Type the invite code you were given.")
+            raise HTTPException(400, INVITE_REQUIRED)
         if not body.agree:
             raise HTTPException(400, "Please agree to the Terms of Use and Privacy Policy to join.")
         try:
@@ -1005,8 +1028,8 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 import tomllib
 
                 import httpx
-                r = httpx.get(UPDATE_URL, timeout=5.0)
-                if r.status_code == 200:
+                r = httpx.get(UPDATE_URL, timeout=5.0) if UPDATE_URL else None
+                if r is not None and r.status_code == 200:
                     latest = tomllib.loads(r.text)["project"]["version"]
             except Exception:
                 latest = None

@@ -946,6 +946,7 @@ def test_a_marker_that_cant_be_read_still_keeps_it_off(tmp_path):
 
 # ------------------------------------------------------------------ the scripts
 SCRIPTS = PROJECT_DIR / "scripts"
+BRANCH = (PROJECT_DIR / "RELEASE").read_text().strip()  # the branch the scripts and README name
 
 
 def test_install_sh_respects_the_marker_and_never_loops():
@@ -1052,6 +1053,7 @@ def _copy_scripts(root: Path) -> Path:
         shutil.copy2(SCRIPTS / name, root / "scripts" / name)
     shutil.copy2(PROJECT_DIR / "nextbox" / "movecheck.py", root / "nextbox" / "movecheck.py")
     shutil.copy2(PROJECT_DIR / "pyproject.toml", root / "pyproject.toml")
+    shutil.copy2(PROJECT_DIR / "RELEASE", root / "RELEASE")  # the branch move-out.sh names for the new PC
     return root
 
 
@@ -1138,7 +1140,7 @@ def test_move_out_sh_switches_everything_off_and_undo_puts_it_back(tmp_path):
     assert order == sorted(order)
     assert not (state / "nextbox").exists() and not (state / "cloudflared").exists()
     out = r.stdout
-    get = ("rm -rf ~/nb-src && git clone -q --depth 1 -b claude/ticket-todoist-printer-nldz8a "
+    get = (f"rm -rf ~/nb-src && git clone -q --depth 1 -b {BRANCH} "
            "https://github.com/brazzybraz2102/trivia-quiz.git ~/nb-src && mkdir -p ~/next-box && "
            "cp -a ~/nb-src/next-box/. ~/next-box/ && rm -rf ~/nb-src")
     for words in ("Next Box goes offline here", "one locked file", "Nothing is deleted",
@@ -1784,8 +1786,7 @@ def test_the_docs_explain_the_move():
     readme = (PROJECT_DIR / "README.md").read_text()
     section = readme.split("## Move Next Box to another PC")[1].split("\n## ")[0]
     for words in ("scripts/move-out.sh", "scripts/move-in.sh", "--undo", "USB stick", "scp",
-                  "git clone --depth 1 -b claude/ticket-todoist-printer-nldz8a "
-                  "https://github.com/brazzybraz2102/trivia-quiz.git ~/nb-src",
+                  f"git clone --depth 1 -b {BRANCH} https://github.com/brazzybraz2102/trivia-quiz.git ~/nb-src",
                   # works also when ~/next-box is already there (an earlier try): copied into it, never nested
                   "mkdir -p ~/next-box && cp -a ~/nb-src/next-box/. ~/next-box/",
                   "move-in.sh --check", "scripts/go-online.sh", "nextbox_print_today_url",

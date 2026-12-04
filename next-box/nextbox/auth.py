@@ -25,6 +25,7 @@ MIN_PASSWORD = 8
 USERNAME_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
 EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 EMAIL_TAKEN = "Another account already uses that email. Use a different one, or leave it empty."
+INVITE_REQUIRED = "Type the invite code you were given."  # every new account needs one (SPEC §1.7)
 DEFAULT_HOUSEHOLD = "home"  # self-hosted installs: everyone shares one household
 INVITE_DAYS = 7
 ROLES = ("user", "admin", "superadmin")
@@ -383,30 +384,29 @@ class Accounts:
 
     def sign_up(self, username: str, password: str, email: str | None = None,
                 invite: str | None = None, household_name: str = "") -> dict:
-        """Public sign-up: with an invite code you join that household, otherwise you start your own
-        (and manage it). The very first account on a fresh server is also staff (superadmin)."""
+        """Sign-up from the web app: always with an invite code (SPEC §1.7: there's no open sign-up). The code
+        says which household you join, or that you start your own and manage it. The very first account on a
+        fresh server is also staff (superadmin). Accounts made on the computer go through `create` instead."""
         username = self._check_name(username)
         self._check_password(password)
         email = self._check_email(email)
+        if not (invite or "").strip():
+            raise AuthError(INVITE_REQUIRED)
         first = not self.has_users()
-        beta, made_household = False, False
-        if invite:
-            with self.db.begin() as conn:
-                # The code first, so a bad code never reveals which names or emails have accounts.
-                # A name or email error below rolls this back, so the code still works.
-                inv = self._redeem(conn, invite, username)
-                if self._row(conn, username):
-                    raise AuthError(f"The username {username} already exists. Pick another one.")
-                if email and conn.execute(select(db.users.c.username).where(db.users.c.email == email)).first():
-                    raise AuthError(EMAIL_TAKEN)
-            beta = bool(inv.get("beta"))
-            if inv.get("own_household"):
-                household_id, role, made_household = self.create_household(household_name or f"{username}'s home"), "admin", True
-            else:
-                household_id, role = inv["household_id"], "user"
+        made_household = False
+        with self.db.begin() as conn:
+            # The code first, so a bad code never reveals which names or emails have accounts.
+            # A name or email error below rolls this back, so the code still works.
+            inv = self._redeem(conn, invite, username)
+            if self._row(conn, username):
+                raise AuthError(f"The username {username} already exists. Pick another one.")
+            if email and conn.execute(select(db.users.c.username).where(db.users.c.email == email)).first():
+                raise AuthError(EMAIL_TAKEN)
+        beta = bool(inv.get("beta"))
+        if inv.get("own_household"):
+            household_id, role, made_household = self.create_household(household_name or f"{username}'s home"), "admin", True
         else:
-            household_id = self.create_household(household_name or f"{username}'s household")
-            role, made_household = "admin", True
+            household_id, role = inv["household_id"], "user"
         if first:
             role = "superadmin"
         try:
