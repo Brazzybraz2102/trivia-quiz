@@ -1391,4 +1391,5 @@ journal, friends and database (PostgreSQL through `DATABASE_URL`, copied from th
   journals and friends' notes, anonymous feedback and what the data notice lets the admin see are exactly as at
   home. The home rule "the shared key works on the home network only" becomes, hosted: the shared key works nowhere,
   every address a person types must be public, and nothing at the host reaches a home network. Tests:
-  `tests/test_hosted.py`.
+  `tests/test_hosted.py`, and the browser suite's `hosted` project (`tests/browser/playwright.config.js`: every spec
+  runs against `tests/browser/serve.py --hosted` too, and `hosted.spec.js` checks the hosted words themselves).

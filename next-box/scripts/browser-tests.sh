@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# The browser tests (tests/browser): a real Chromium, headless, drives the web app against a throwaway Next Box
-# that only makes previews. Nothing prints and nothing leaves this computer. About a minute.
-#   scripts/browser-tests.sh                 all of them
+# The browser tests (tests/browser): a real Chromium, headless, drives the web app against two throwaway Next Boxes
+# that only make previews: one as at home, one as at a hosting company (SPEC §35). Every test runs against both.
+# Nothing prints and nothing leaves this computer. About two minutes.
+#   scripts/browser-tests.sh                 all of them, both ways
 #   scripts/browser-tests.sh mylist          only the files with "mylist" in their name
+#   scripts/browser-tests.sh --project=home  only against the Next Box at home (or --project=hosted)
 #   scripts/browser-tests.sh --headed        watch the browser do it
 # Needs node 20 or newer and Playwright with its Chromium. Once, in this folder:
 #   npm install && npx playwright install chromium

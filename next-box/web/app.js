@@ -390,7 +390,8 @@ async function loadPrinters(check = true) {
     <div class="row">${sw(p.stock_color)}<select class="small" data-p="color" aria-label="Label color for ${esc(p.name)}">${printOpts.colors.map((c) => `<option ${c === p.stock_color ? "selected" : ""}>${c}</option>`).join("")}</select>
       <button class="plain small" data-p="edit">Edit</button>
       <button class="plain small" data-p="preview">Test (preview)</button><button class="plain small" data-p="print">Test print</button>
-      <button class="plain small" data-p="remove">Remove</button></div></div>`).join("") || (printerAway() || hosted() ? "No printers yet." : "No printers yet. Add one below.");
+      <button class="plain small" data-p="remove">Remove</button></div></div>`).join("")
+    || (hosted() ? "No printer here: everyone prints from their own device." : printerAway() ? "No printers yet." : "No printers yet. Add one below.");
   // A household admin outside Home: printers at their own home can't be reached from the Next Box computer.
   // Hosted: there's no printer at all, and nothing to add (the server answers 403 anyway), so the add row and
   // the Advanced form are put away; printing is from each person's own device.
@@ -5860,10 +5861,18 @@ const setOnline = () => { $("#offlineBanner").hidden = navigator.onLine; };
 window.addEventListener("online", setOnline);
 window.addEventListener("offline", setOnline);
 setOnline();
-window.addEventListener("unhandledrejection", (e) => {
-  const msg = String(e.reason?.message || e.reason || "");
-  toast(msg === OFFLINE || msg.includes("fetch") || msg.includes("NetworkError") ? OFFLINE : "Something went wrong. Try again.", { error: true });
-});
+// The error net: a mistake in this file (an error nothing caught) or a promise nobody waited for shows one plain
+// sentence in the toast. The detail goes to the browser's console only: a server message or something private is
+// never put on screen. A request that got no answer at all keeps saying so (OFFLINE). The browser tests throw one
+// on purpose to see this work (tests/browser/errors.spec.js).
+const WENT_WRONG = "Something went wrong on this screen. Reload the page.";
+function errorNet(kind, detail) {
+  const msg = String(detail?.message || detail || "");
+  console.error(`Next Box ${kind}:`, detail);
+  toast(msg === OFFLINE || msg.includes("fetch") || msg.includes("NetworkError") ? OFFLINE : WENT_WRONG, { error: true });
+}
+window.addEventListener("error", (e) => errorNet("error", e.error || e.message));
+window.addEventListener("unhandledrejection", (e) => errorNet("unhandled rejection", e.reason));
 
 
 // ---------------------------------------------------------------- Friends and notes (SPEC §34)
