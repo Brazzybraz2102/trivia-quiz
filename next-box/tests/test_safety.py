@@ -462,9 +462,12 @@ def test_release_names_one_branch_and_nothing_in_the_code_bakes_it_in():
             continue
         if "__pycache__" in rel.parts or rel.name in ("README.md", "DEPLOY.md", "render.yaml"):
             continue
-        if BRANCH in path.read_text(errors="ignore"):
+        text = path.read_text(errors="ignore")
+        # The word "release" is common English, so look for the places the code would type the branch name.
+        forms = (f"-b {BRANCH}", f"/{BRANCH}/", f"'{BRANCH}'", f'"{BRANCH}"', f"branch: {BRANCH}")
+        if any(form in text for form in forms):
             hits.append(str(rel))
-    assert hits == ["RELEASE"]
+    assert hits == []  # RELEASE itself holds the bare name, which the forms above do not match
 
 
 def test_every_copy_of_the_branch_typed_out_for_people_names_the_one_in_release():

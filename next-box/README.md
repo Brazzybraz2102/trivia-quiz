@@ -39,7 +39,7 @@ Everyone connects their own to-do app later, from the web app.
 ### 1. Get the code
 ```bash
 cd ~/Desktop/"custom projects"
-git clone -b claude/ticket-todoist-printer-nldz8a https://github.com/brazzybraz2102/trivia-quiz.git next-box-src
+git clone -b release https://github.com/brazzybraz2102/trivia-quiz.git next-box-src
 cp -r next-box-src/next-box ./next-box && rm -rf next-box-src
 cd next-box
 ```
@@ -656,7 +656,7 @@ PC's cable is on another network than the printer; `~/next-box/.venv/bin/nextbox
 ### 1. On the new PC: get the code and check the PC
 Paste this one line (on Fedora, use `sudo dnf install -y git python3` for the first part):
 ```bash
-sudo apt install -y git python3-venv && rm -rf ~/nb-src && git clone --depth 1 -b claude/ticket-todoist-printer-nldz8a https://github.com/brazzybraz2102/trivia-quiz.git ~/nb-src && mkdir -p ~/next-box && cp -a ~/nb-src/next-box/. ~/next-box/ && rm -rf ~/nb-src && ~/next-box/scripts/move-in.sh --check
+sudo apt install -y git python3-venv && rm -rf ~/nb-src && git clone --depth 1 -b release https://github.com/brazzybraz2102/trivia-quiz.git ~/nb-src && mkdir -p ~/next-box && cp -a ~/nb-src/next-box/. ~/next-box/ && rm -rf ~/nb-src && ~/next-box/scripts/move-in.sh --check
 ```
 It also works when there's a `~/next-box` already (its `.env` and `.venv` are kept). It ends with
 "This PC is ready" or says exactly what to fix, for example:
@@ -732,11 +732,11 @@ line again with the same file is always safe: it finishes what's left, or says "
 On a PC whose Next Box is older than 2.1.1 (no `status.sh` there yet), the same report without touching
 its install. On the new PC (the code is in `~/next-box`):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/claude/ticket-todoist-printer-nldz8a/next-box/nextbox/movecheck.py -o ~/movecheck.py && python3 -I ~/movecheck.py --status ~/next-box
+curl -fsSL https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/release/next-box/nextbox/movecheck.py -o ~/movecheck.py && python3 -I ~/movecheck.py --status ~/next-box
 ```
 On the old PC (or any PC where Next Box was installed with `install.sh`):
 ```bash
-curl -fsSL https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/claude/ticket-todoist-printer-nldz8a/next-box/nextbox/movecheck.py -o ~/movecheck.py && python3 -I ~/movecheck.py --status ~/.local/share/nextbox/app
+curl -fsSL https://raw.githubusercontent.com/brazzybraz2102/trivia-quiz/release/next-box/nextbox/movecheck.py -o ~/movecheck.py && python3 -I ~/movecheck.py --status ~/.local/share/nextbox/app
 ```
 
 ### 4. The internet address (nextbox.braznarkel.com)

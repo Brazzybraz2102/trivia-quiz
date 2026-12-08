@@ -46,7 +46,7 @@ Check: the Dashboard shows an empty workspace and your GitHub name at the top ri
 2. Dashboard → **+ New** (top right) → **Blueprint**. (source: https://render.com/docs/infrastructure-as-code,
    https://render.com/tutorials/firstdeploy/create-a-blueprint)
 3. Pick **brazzybraz2102/trivia-quiz** → **Connect**. Name the Blueprint `next-box`. Set the **branch** to
-   `claude/ticket-todoist-printer-nldz8a` and the **Blueprint Path** to `next-box/render.yaml` (Render looks for
+   `release` and the **Blueprint Path** to `next-box/render.yaml` (Render looks for
    `render.yaml` at the top of the repository unless you give it the path; a custom path has been possible since
    February 2026: https://render.com/changelog/blueprints-now-support-custom-filenames-and-paths). Where the
    field sits on the form is **unverified**; it may also be on the Blueprint's **Settings** page afterwards.

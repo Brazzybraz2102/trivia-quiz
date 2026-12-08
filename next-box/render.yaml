@@ -1,6 +1,6 @@
 # Next Box on Render: one Docker web service plus one PostgreSQL database, as a Render Blueprint.
 # This file lives in next-box/, not at the repository root. When you create the Blueprint in the Render
-# Dashboard (New → Blueprint → the trivia-quiz repo, branch claude/ticket-todoist-printer-nldz8a), type
+# Dashboard (New → Blueprint → the trivia-quiz repo, branch release), type
 # next-box/render.yaml in the "Blueprint Path" field. Render has taken a custom path since February 9, 2026,
 # and an existing Blueprint's path can be changed under its Settings; without one it looks for render.yaml at
 # the repository root: https://render.com/changelog/blueprints-now-support-custom-filenames-and-paths
@@ -54,7 +54,7 @@ services:
     name: nextbox
     runtime: docker
     plan: starter                       # $7/month, always on; its new id is 0.5c-512mb. "free" sleeps after 15 idle minutes.
-    branch: claude/ticket-todoist-printer-nldz8a  # Render's own setting (a Blueprint field), not read from the RELEASE
+    branch: release  # Render's own setting (a Blueprint field), not read from the RELEASE
                                         # file the home PC follows: when the release branch exists, change it here
                                         # and in the Dashboard (the Blueprint's Settings), see DEPLOY.md.
     autoDeploy: true                    # every push to that branch deploys (it goes live only once /health answers)
