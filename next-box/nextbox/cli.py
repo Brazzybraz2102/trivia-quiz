@@ -377,6 +377,13 @@ def main(argv: list[str] | None = None) -> int:
     cf = sub.add_parser("confirm", help="review a scan's pending items one by one")
     cf.add_argument("scan_id")
     sub.add_parser("serve", help="run the HTTP server")
+    hp = sub.add_parser("helper", help="Print Helper: find the label printer on this network, then print one test label")
+    hps = hp.add_subparsers(dest="helper_cmd", required=True)
+    hps.add_parser("find", help="list the label printers found on this network (model and address)")
+    ht = hps.add_parser("test", help="print ONE test label to an address, after you type 'print it'")
+    ht.add_argument("--address", required=True, help="the printer's address, e.g. 192.168.1.50")
+    ht.add_argument("--model", required=True, help="the printer's model, e.g. QL-1110NWB (or the driver brother_ql)")
+    ht.add_argument("--yes-print-it", action="store_true", help="skip the typed 'print it' question")
     dr = sub.add_parser("doctor", help="check the setup step by step and say what to fix")
     dr.add_argument("--json", action="store_true", dest="doctor_json",
                     help="the same checks as one JSON object (for the top-bar status icon)")
@@ -478,6 +485,12 @@ def main(argv: list[str] | None = None) -> int:
             if args.cmd == "clip":  # the hotkey has no terminal to show it in
                 _notify("Next Box", message)
             return MOVED_EXIT
+    if args.cmd == "helper":  # no database: it only finds a printer and prints one test label
+        from . import helper
+        if args.helper_cmd == "find":
+            return helper.find(settings)
+        return helper.test_label(settings, args.address, args.model, yes_print_it=args.yes_print_it,
+                                 dry_run=bool(args.dry_run))
     if args.cmd == "doctor":
         # Before anything opens the database: a database that's down is then one of its answers (with its
         # fix), not a traceback, and the status icon (--json) still gets one JSON object.
