@@ -124,7 +124,45 @@ def test_hosted_refuses_both_commands(env, monkeypatch, capsys, argv):
 
     def must_not_search(limit=None):
         raise AssertionError("searched the network on a hosted Next Box")
+
+    def must_not_probe(target, timeout=2.0):
+        raise AssertionError("probed a printer address on a hosted Next Box")
     monkeypatch.setattr(discover, "find", must_not_search)
+    monkeypatch.setattr(printer, "is_reachable", must_not_probe)
     assert main(argv) == 1
     assert sent == []
     assert "hosted" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", [ImportError("No module named brother_ql"), KeyError("ql")])
+def test_a_send_failure_of_any_kind_is_one_sentence(env, monkeypatch, capsys, failure):
+    def broken_send(img, cfg):
+        raise failure
+    monkeypatch.setattr(printer, "_send_raster", broken_send)
+    monkeypatch.setattr(printer, "is_reachable", lambda target, timeout=2.0: True)
+    assert main(["helper", "test", "--address", "192.168.1.50", "--model", "QL-1110NWB", "--yes-print-it"]) == 1
+    err = capsys.readouterr().err
+    assert "didn't take the label" in err and "Traceback" not in err
+
+
+def test_a_render_failure_of_any_kind_is_one_sentence(env, monkeypatch, capsys):
+    sent = _sent(monkeypatch)
+    monkeypatch.setattr(printer, "is_reachable", lambda target, timeout=2.0: True)
+
+    def broken_render(*args, **kwargs):
+        raise KeyError("font")
+    monkeypatch.setattr("nextbox.render.render_label", broken_render)
+    assert main(["helper", "test", "--address", "192.168.1.50", "--model", "QL-1110NWB", "--yes-print-it"]) == 1
+    assert sent == []
+    err = capsys.readouterr().err
+    assert "didn't take the label" in err and "Traceback" not in err
+
+
+@pytest.mark.parametrize("failure", [OSError("no avahi-browse"), RuntimeError("zeroconf closed")])
+def test_find_with_an_unwrapped_search_error_is_one_sentence(env, monkeypatch, capsys, failure):
+    def broken(limit=None):
+        raise failure
+    monkeypatch.setattr(discover, "find", broken)
+    assert main(["helper", "find"]) == 1
+    err = capsys.readouterr().err
+    assert discover.COULDNT in err and "Traceback" not in err

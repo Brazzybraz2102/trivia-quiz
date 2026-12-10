@@ -42,6 +42,8 @@ def find(settings: Settings) -> int:
         found, _how = discover.find()
     except discover.FindError as exc:  # already one plain sentence
         return _say(str(exc), ok=False)
+    except Exception:  # a zeroconf or avahi error that wasn't wrapped as FindError: still no traceback
+        return _say(discover.COULDNT, ok=False)
     labels = [f for f in found if f.driver]  # a regular printer (no label driver) isn't a label printer
     if not labels:
         return _say(NONE_FOUND, ok=False)
@@ -96,7 +98,7 @@ def test_label(settings: Settings, address: str, model: str, yes_print_it: bool 
                     "and that it's switched on, then run this again.", ok=False)
     try:
         sent = printer.print_image(_label(cfg.width_px), settings, dry_run=dry_run, cfg=cfg)
-    except (OSError, RuntimeError, ValueError):
+    except Exception:  # any send or render failure (e.g. ImportError from brother_ql, a Pillow error): no traceback
         return _say(f"The printer at {cfg.address} didn't take the label. Check it's switched on and has a roll "
                     "loaded, then run this again.", ok=False)
     if not sent:
