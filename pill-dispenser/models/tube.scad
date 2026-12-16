@@ -4,14 +4,16 @@ include <common.scad>
 include <generated/settings.scad>
 i = 1;
 
-module tube(i) {
-    r = TUBES[i - 1];
+module tube(i) { tube_row(TUBES[i - 1]); }
+
+// Printed standing on its bottom (z = 0 is the bottom edge).
+module tube_row(r) {
     // z here is measured from the floor top (where the disc slides)
     bottom = p_depth(r) + EDGE_GAP;
     flange_z = COLLAR_Z + COLLAR_T - FLOOR_TOP;
     top = TUBE_TOP - FLOOR_TOP;
     il = t_l(r); iw = t_w(r);
-    translate([0, 0, -bottom]) difference() {   // printed standing on its bottom
+    translate([0, 0, -bottom]) difference() {
         translate([0, 0, bottom]) union() {
             cylinder(r = SOCKET_R, h = top - bottom);
             translate([0, 0, flange_z - bottom]) cylinder(r = FLANGE_R, h = 2);

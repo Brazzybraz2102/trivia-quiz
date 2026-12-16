@@ -81,3 +81,22 @@ def test_round_width_must_equal_length():
 def test_width_cannot_exceed_length():
     with pytest.raises(SizingError):
         compute_geometry(PillSpec("oblong", 8, 10, 4))
+
+
+@pytest.mark.parametrize(
+    "spec,field",
+    [
+        (PillSpec("round", 0.8, 0.8, 4), "length"),
+        (PillSpec("round", 31, 31, 4), "length"),
+        (PillSpec("round", 10, 10, 13), "thickness"),
+        (PillSpec("round", 10, 10, 0.4), "thickness"),
+        (PillSpec("oblong", 10, 0, 4), "width"),
+        (PillSpec("oblong", 10, -3, 4), "width"),
+    ],
+)
+def test_range_error_names_field_and_range(spec, field):
+    with pytest.raises(SizingError) as e:
+        compute_geometry(spec)
+    msg = str(e.value)
+    assert msg.lower().startswith(field)
+    assert "length 3–30 mm" in msg and "thickness 2–12 mm" in msg

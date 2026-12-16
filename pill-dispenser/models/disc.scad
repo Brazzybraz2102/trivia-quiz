@@ -5,8 +5,9 @@ include <common.scad>
 include <generated/settings.scad>
 i = 1;
 
-module disc(i) {
-    r = TUBES[i - 1];
+module disc(i) { disc_row(TUBES[i - 1]); }
+
+module disc_row(r) {
     plate = p_depth(r);
     full = d_thick(r);
     difference() {

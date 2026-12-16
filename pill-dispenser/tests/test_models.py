@@ -1,4 +1,5 @@
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -77,3 +78,58 @@ def test_six_tube_panel_fits_bed(tmp_path):
     assert [p.name for p in paths] == ["panel.stl"]
     x, y, _ = bounds(paths[0])
     assert x <= 180 and y <= 180
+
+
+# ---- assembly clearance checks -------------------------------------------
+MODELS = Path(__file__).resolve().parent.parent / "models"
+THICK = [
+    PillSpec("softgel", 30, 30, 12),
+    PillSpec("round", 30, 30, 12),
+    PillSpec("oblong", 30, 15, 12),
+    PillSpec("mini", 4.9, 4.9, 2),
+    EXAMPLES["round"],
+]
+
+
+def overlap(tmp_path, a: str, b: str, geoms=None, op="intersection") -> bool:
+    """True if OpenSCAD finds a solid where a and b overlap (op=intersection),
+    or where a is not covered by b (op=difference)."""
+    from sizing.models import _tubes_define
+
+    geoms = geoms or [compute_geometry(EXAMPLES["round"])]
+    src = tmp_path / "check.scad"
+    src.write_text(
+        f"include <{MODELS}/common.scad>\nuse <{MODELS}/assembly.scad>\n"
+        f"TUBE_COUNT = {len(geoms)};\n{_tubes_define(geoms)};\n"
+        f"{op}() {{ {a}; {b}; }}\n"
+    )
+    out = tmp_path / "check.stl"
+    res = subprocess.run(["openscad", "-o", str(out), str(src)], capture_output=True, text=True)
+    for bad in ("Can't open library", "unknown module", "unknown function", "unknown variable"):
+        assert bad not in res.stderr, res.stderr[-1500:]
+    if "top level object is empty" in res.stderr:
+        return False
+    assert res.returncode == 0, res.stderr[-1500:]
+    return True
+
+
+def test_funnel_clears_servo(tmp_path):
+    assert not overlap(tmp_path, "placed_funnel()", "servo_envelope()")
+
+
+def test_body_clears_servo(tmp_path):
+    assert not overlap(tmp_path, "body_part()", "servo_envelope()")
+
+
+@pytest.mark.parametrize("spec", THICK, ids=lambda s: f"{s.style}-{s.length:g}x{s.thickness:g}")
+def test_disc_clears_body_and_tube(tmp_path, spec):
+    geoms = [compute_geometry(spec)]
+    assert not overlap(tmp_path, "placed_disc(TUBES[0])", "body_part()", geoms)
+    assert not overlap(tmp_path, "placed_disc(TUBES[0])", "placed_tube(TUBES[0])", geoms)
+
+
+@pytest.mark.parametrize("spec", THICK, ids=lambda s: f"{s.style}-{s.length:g}x{s.thickness:g}")
+def test_pocket_path_runs_on_solid_floor(tmp_path, spec):
+    # Everywhere the pocket travels (except over the drop hole) the floor must be solid.
+    geoms = [compute_geometry(spec)]
+    assert not overlap(tmp_path, "pocket_path_floor(TUBES[0])", "body_part()", geoms, op="difference")

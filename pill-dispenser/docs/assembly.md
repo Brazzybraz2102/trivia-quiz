@@ -58,13 +58,14 @@ be connected together.
 ## 4. Assemble
 
 1. Bolt the slots side by side with M3 screws through the side walls.
-2. Push each servo up into the floor from below, shaft through the round
-   recess, and screw its tabs to the underside with M2 screws.
+2. Push each servo up into the pocket under the floor, shaft first, so the
+   round gear boss pokes up through the small hole. Screw its tabs up into
+   the floor with M2 screws. The floor around the hole stays solid, so pills
+   slide over it without catching.
 3. Screw a funnel under each drop hole (M2.5).
-4. Fit the two-arm horn that came with the servo. **Before** fitting the disc,
-   turn the servo by hand fully one way so the program's "fill" end is known,
-   then press the disc onto the horn with its pocket at the **back** (under
-   the tube hole). Screw the horn screw through the hub.
+4. Fit the two-arm horn that came with the servo, and press the disc onto it
+   (the horn sits in the slot under the hub). Don't screw it yet – you set
+   the exact positions in calibration (step 6), then fit the screw.
 5. For soft-gel tubes, slide the flap into the slot at the bottom of the tube.
 6. Drop each tube into its collar.
 7. Mount the panel at the front, buttons in the same order as the slots
@@ -84,9 +85,18 @@ be connected together.
 2. Open **Tools → Serial Monitor**, set **115200 baud**, line ending **Newline**.
 3. For each tube:
    - `t 1 fill 600` – adjust the number until the pocket sits exactly under the tube.
+     (Lift the disc off and turn it on the horn if it's far off, then fine-tune here.)
    - `t 1 drop 2400` – adjust until the pocket sits exactly over the drop hole.
-   - `move 1 fill` / `move 1 drop` to check.
-4. `save`, then `exit`.
+   - `move 1 fill` then `move 1 drop` and **watch which way the disc turns**.
+     Seen from above, the pocket must go from the back **through the left
+     side** to the front (counter-clockwise). Servos differ; if yours goes
+     through the right side, swap the two numbers (give `fill` the larger one
+     and `drop` the smaller one) and find the positions again.
+     This matters most for soft gels: their flap is on the left side of the tube.
+4. `save`, then `exit`. Screw each horn screw through its disc's hub.
+
+Calibrating with pills in a tube will drop a pill each time you move it to
+`drop` – empty the tube first, or keep the tray in.
 
 Numbers must be between 500 and 2500. Small steps (20–50) are best.
 

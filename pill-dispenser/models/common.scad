@@ -16,8 +16,8 @@ HUB_R        = 6.5;   // raised hub that holds the servo horn
 FLOOR_TOP    = 8;     // the disc slides on this surface
 FLOOR_BOTTOM = -4;
 WELL_R       = 48.5;  // inside of the wall around the disc
-WELL_TOP     = 22;
-COLLAR_Z     = 22;    // tube flange rests on top of the collar (z = 26)
+WELL_TOP     = 26;
+COLLAR_Z     = 26;    // above the thickest disc (8 + 13.2 + 2 = 23.2); flange rests at z = 30
 COLLAR_T     = 4;
 SOCKET_R     = 18;    // every tube has this outer radius at the bottom
 FLANGE_R     = 22;
@@ -58,3 +58,20 @@ module outline(shape, l, w) {
         translate([ (l - w) / 2, 0]) circle(d = w);
     }
 }
+
+// Typical MG90S heights (check against yours). The tabs screw up into the
+// underside of the floor; only the gear boss pokes up, under the disc hub.
+SERVO_TAB_SPAN   = 32.5;
+SERVO_TAB_T      = 2.5;
+SERVO_ABOVE_TABS = 4.5;   // case top above the tabs
+SERVO_BELOW_TABS = 16;
+SERVO_BOSS_R     = 6;
+SERVO_BOSS_H     = 4;
+// Case top sits under a solid floor; only the boss pokes up, through a
+// small hole, ending just under the disc.
+SERVO_CASE_TOP   = FLOOR_TOP - SERVO_BOSS_H - 0.5;
+SERVO_TAB_TOP    = SERVO_CASE_TOP - SERVO_ABOVE_TABS;
+SERVO_BOSS_HOLE_R = SERVO_BOSS_R + 1;
+FUNNEL_SCREW_ANGLES = [200, 270, 340];   // all on the front side, clear of the servo
+FUNNEL_CLIP_Y    = -7.5;   // funnel stays in front of this (servo side)
+FUNNEL_H         = 30;

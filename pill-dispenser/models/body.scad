@@ -28,19 +28,21 @@ module body() {
         translate([0, POCKET_R, COLLAR_Z - 1]) cylinder(r = SOCKET_R + 0.3, h = COLLAR_T + 2);
         // drop hole
         translate([0, -POCKET_R, FLOOR_BOTTOM - 1]) cylinder(r = DROP_HOLE_R, h = 20);
-        // servo: body through the floor, recess for horn under the disc hub
+        // servo: case pocket from below (top stays solid), tab slots, boss hole
         translate([SERVO_SHAFT_OFFSET - SERVO_L / 2, -SERVO_W / 2, FLOOR_BOTTOM - 1])
-            cube([SERVO_L, SERVO_W, 20]);
-        translate([0, 0, FLOOR_TOP - 3]) cylinder(r = 12, h = 4);
-        for (sx = [-1, 1]) translate([SERVO_SHAFT_OFFSET + sx * SERVO_HOLE_SPACING / 2, 0, FLOOR_BOTTOM - 1])
-            cylinder(d = 1.8, h = 8);   // M2 self-tapping screws from below
+            cube([SERVO_L, SERVO_W, SERVO_CASE_TOP + 0.2 - FLOOR_BOTTOM + 1]);
+        translate([SERVO_SHAFT_OFFSET - SERVO_TAB_SPAN / 2 - 0.3, -SERVO_W / 2, FLOOR_BOTTOM - 1])
+            cube([SERVO_TAB_SPAN + 0.6, SERVO_W, SERVO_TAB_TOP + 0.2 - FLOOR_BOTTOM + 1]);
+        translate([0, 0, SERVO_CASE_TOP]) cylinder(r = SERVO_BOSS_HOLE_R, h = 20);
+        for (sx = [-1, 1]) translate([SERVO_SHAFT_OFFSET + sx * SERVO_HOLE_SPACING / 2, 0, SERVO_TAB_TOP])
+            cylinder(d = 1.8, h = 5);   // M2 self-tapping screws up into the floor
         // M3 holes to bolt slots together (side walls and floor edge)
         for (sx = [-1, 1], y = [10, 40], z = [FLOOR_BOTTOM - 15, FLOOR_BOTTOM - 45])
             translate([sx * MODULE_W / 2, y, z]) rotate([0, 90, 0]) cylinder(d = 3.3, h = 10, center = true);
         for (sx = [-1, 1], y = [-40, 0]) translate([sx * MODULE_W / 2, y, (FLOOR_TOP + FLOOR_BOTTOM) / 2])
             rotate([0, 90, 0]) cylinder(d = 3.3, h = 10, center = true);
         // funnel screw holes
-        for (a = [0, 120, 240]) translate([0, -POCKET_R, 0]) rotate(a) translate([DROP_HOLE_R + 5, 0, FLOOR_BOTTOM - 1])
+        for (a = FUNNEL_SCREW_ANGLES) translate([0, -POCKET_R, 0]) rotate(a) translate([DROP_HOLE_R + 5, 0, FLOOR_BOTTOM - 1])
             cylinder(d = 2.2, h = 8);   // M2.5 self-tapping
         // window in the back wall for servo and button wires
         translate([-15, MODULE_D / 2 - 5, FLOOR_BOTTOM - 20]) cube([30, 6, 14]);

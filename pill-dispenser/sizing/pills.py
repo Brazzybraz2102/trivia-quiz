@@ -46,10 +46,14 @@ class Geometry:
 def _validate(spec: PillSpec) -> None:
     if spec.style not in STYLES:
         raise SizingError(f"Unknown style '{spec.style}'. Use one of: {', '.join(STYLES)}.")
-    if not (MIN_LENGTH <= spec.length <= MAX_LENGTH and MIN_THICKNESS <= spec.thickness <= MAX_THICKNESS):
-        raise SizingError(RANGE_TEXT)
-    if not (0 < spec.width <= spec.length):
-        raise SizingError("Width must be more than 0 and no larger than length.")
+    if not MIN_LENGTH <= spec.length <= MAX_LENGTH:
+        raise SizingError(f"Length {spec.length:g} mm is out of range. {RANGE_TEXT}")
+    if not MIN_THICKNESS <= spec.thickness <= MAX_THICKNESS:
+        raise SizingError(f"Thickness {spec.thickness:g} mm is out of range. {RANGE_TEXT}")
+    if not 0 < spec.width <= spec.length:
+        raise SizingError(
+            f"Width {spec.width:g} mm must be more than 0 and no larger than length. {RANGE_TEXT}"
+        )
     if spec.style in ("round", "mini") and spec.width != spec.length:
         raise SizingError(f"For '{spec.style}' pills, width must equal length (the diameter).")
     if spec.length < MINI_LIMIT and spec.style != "mini":

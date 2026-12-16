@@ -40,7 +40,7 @@ thickness = 6.1
 
 | Message | What to do |
 |---|---|
-| `Pills must be length 3–30 mm and thickness 2–12 mm` | Check you measured in millimetres (8 mm, not 0.8 cm). Pills outside this range can't be used. |
+| `Length … is out of range`, `Thickness … is out of range`, `Width … must be more than 0` | The message names the measurement. Check you measured in millimetres (8 mm, not 0.8 cm). Pills outside length 3–30 mm or thickness 2–12 mm can't be used. |
 | `Pills under 5 mm need the 'mini' style` | Change the style to `mini`. |
 | `The 'mini' style is only for pills under 5 mm` | Use `round` (or another style) instead. |
 | `too long and narrow for 'odd'; use 'oblong'` | The pill's width is half its length or less; `oblong` holds it in line. |
