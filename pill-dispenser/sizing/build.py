@@ -7,6 +7,7 @@ import sys
 import tomllib
 from pathlib import Path
 
+from sizing.models import export_stls
 from sizing.pills import Geometry, PillSpec, SizingError, compute_geometry
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,9 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     write_firmware_header(geoms, args.out / "firmware/dispenser/tube_config.h")
     print(f"Wrote settings for {len(geoms)} tube(s).")
     if not args.no_stl:
-        from sizing.models import export_stls
-
-        for p in export_stls(args.out):
+        for p in export_stls(geoms, args.out):
             print(f"  {p.relative_to(args.out)}")
     return 0
 
