@@ -169,6 +169,8 @@ def chat_body(model: str, marks: list[dict] | None, image: bytes, manifest: list
     return {
         "model": model,
         "stream": False,
+        # Thinking models (qwen3.5 has it on by default) are slower and can wander from the reply format; off here.
+        "think": False,
         "format": _inline(reply_format(marks).model_json_schema()),
         "options": {"temperature": 0},
         "messages": [{"role": "user", "content": build_prompt(marks, manifest),

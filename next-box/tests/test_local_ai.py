@@ -80,6 +80,7 @@ def test_a_good_structured_reply_reads_back_the_same_as_the_cloud_path(tmp_path,
     assert request.method == "POST" and str(request.url) == "http://127.0.0.1:11434/api/chat"
     body = json.loads(request.content)
     assert body["model"] == MODEL and body["stream"] is False
+    assert body["think"] is False  # a thinking model answers in the reply format, without thinking first
     (message,) = body["messages"]
     assert message["images"] == ["anBlZyBieXRlcw=="]  # base64 of b"jpeg bytes"
     assert body["format"]["type"] == "object" and "$ref" not in json.dumps(body["format"])
