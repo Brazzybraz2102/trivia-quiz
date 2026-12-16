@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text as sql_text
 
 from . import coach as coaching
-from . import discover, jobs, printer, quiz, render, scan, upkeep
+from . import discover, jobs, local_ai, printer, quiz, render, scan, upkeep
 from . import friends as friendship
 from . import marks as mark_styles
 from .auth import INVITE_REQUIRED, PREF_HINTS, ROLES, Accounts, AuthError, default_prefs, rank
@@ -852,6 +852,10 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 "password_reset": _reset_notice(user),
                 "ai_ready": ai_ready(),  # the AI helpers have a key (or a stand-in) to work with
                 "scan_ready": vision_ready(),  # Snap can read photos (its own stand-in in tests)
+                # Which AI reads Snap's photos ("local": on the owner's own computer, so they stay there), and when
+                # Snap can't read them, why in one sentence (the owner's fix to a superadmin, "ask" to others).
+                "scan_ai": "local" if vision is None and local_ai.uses_local(ctx.settings) else "cloud",
+                "scan_problem": None if vision_ready() else snap_not_ready(user["role"]),
                 "setup_quiz": _quiz_due(name, user["prefs"])}  # show the setup questions after the notice
 
     def _reset_notice(user: dict) -> dict | None:
@@ -897,7 +901,10 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 # What this copy really runs on, so the pages never name a database or host it doesn't use.
                 "database": DB_NAMES.get(accounts.db.dialect.name, accounts.db.dialect.name),
                 "hosting": hosting,
-                "hosted": hosted}  # privacy.html adds "also runs the server and keeps its database"
+                "hosted": hosted,  # privacy.html adds "also runs the server and keeps its database"
+                # Snap reads photos with a local AI on the owner's computer (never hosted): privacy.html says the
+                # photos stay there instead of going to Anthropic.
+                "local_ai": local_ai.uses_local(ctx.settings) and not hosted}
 
     @app.get("/version")
     def version():
@@ -1903,8 +1910,8 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
     @app.post("/scan")
     async def do_scan(photo: UploadFile = File(...), label_id: str | None = Form(default=None),
                       caller: Caller = Depends(auth)):
-        if not vision_ready():  # no AI key: say how to fix it, and don't use up the hour's photos
-            raise HTTPException(503, no_key(caller))
+        if not vision_ready():  # no AI key (or no usable local AI): say how to fix it, and don't use up the hour's photos
+            raise HTTPException(503, snap_not_ready(caller.role))
         if not scan_window.allow(caller.name):  # each read-back is a paid call to the vision service
             raise HTTPException(429, "That's a lot of photos this hour. Try again in a bit.")
         chunks, size = [], 0
@@ -1933,7 +1940,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         finally:
             picture_slots.release()
         c = rctx(caller)
-        fn = vision or scan.claude_vision(ctx.settings, mark_styles.effective(c.prefs))  # their own marks
+        fn = vision or scan.vision_for(ctx.settings, mark_styles.effective(c.prefs))  # their own marks
         rec = await run_in_threadpool(run, caller, "scan", scan.scan_photo, c, fn, data, media_type, label_id or None)
         return _scan_reply(caller, rec)
 
@@ -1990,14 +1997,14 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         if rec.get("status") != "failed":
             return _scan_reply(caller, rec)
         if not vision_ready():
-            raise HTTPException(503, no_key(caller))
+            raise HTTPException(503, snap_not_ready(caller.role))
         image = Journal(accounts.db, acting_as(caller)).photo(rec["journal_id"]) if rec.get("journal_id") else None
         if not image:
             raise HTTPException(409, "That photo wasn't kept, so snap it again.")
         if not scan_window.allow(caller.name):
             raise HTTPException(429, "That's a lot of photos this hour. Try again in a bit.")
         c = rctx(caller)
-        fn = vision or scan.claude_vision(ctx.settings, mark_styles.effective(c.prefs))
+        fn = vision or scan.vision_for(ctx.settings, mark_styles.effective(c.prefs))
         return _scan_reply(caller, run(caller, "scan_retry", scan.retry, c, fn, scan_id, image))
 
     @app.post("/scan/{scan_id}/undo")
@@ -2096,13 +2103,25 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         return ai["coach"] is not None or bool(ctx.settings.anthropic_api_key)
 
     def vision_ready() -> bool:
-        """Snap can read a photo: there's a key (or a stand-in vision in tests). Not ai_ready, which
+        """Snap can read a photo: there's a key (or a stand-in vision in tests), or NEXTBOX_AI=local with a model
+        and a home address (local_ai.setup_problem; never when hosted), which needs no key. Not ai_ready, which
         also counts a stand-in coach."""
-        return vision is not None or bool(ctx.settings.anthropic_api_key)
+        if vision is not None:
+            return True
+        if local_ai.chosen(ctx.settings) != local_ai.CLOUD:
+            return local_ai.setup_problem(ctx.settings) is None
+        return bool(ctx.settings.anthropic_api_key)
 
-    def no_key(caller: Caller) -> str:
+    def snap_not_ready(role: str) -> str:
+        """Why Snap can't read photos, in one sentence: the fix for the owner (a superadmin), who to ask for others."""
+        if vision is None and local_ai.chosen(ctx.settings) != local_ai.CLOUD:
+            return (local_ai.setup_problem(ctx.settings) or local_ai.ASK_OWNER) if role == "superadmin" \
+                else local_ai.ASK_OWNER
+        return no_key(role)
+
+    def no_key(role: str) -> str:
         """No AI key: the owner is told how to add one (where, depends on where Next Box runs), everyone else who to ask."""
-        if caller.role != "superadmin":
+        if role != "superadmin":
             return coaching.NO_KEY
         return NO_KEY_OWNER_HOSTED if ctx.settings.hosted else coaching.NO_KEY_OWNER
 
@@ -2110,7 +2129,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         if not caller.prefs.get("ai_helpers", True):
             raise HTTPException(409, coaching.TURNED_OFF)
         if not ai_ready():
-            raise HTTPException(503, no_key(caller))
+            raise HTTPException(503, no_key(caller.role))
         if ai["coach"] is None:
             ai["coach"] = coaching.claude_coach(ctx.settings)
         return ai["coach"]
@@ -3533,7 +3552,10 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                                       "reachable": answered[p.id]} for p in printers_now]},
             "todoist": todoist,
             "apps": apps,
-            "vision": {"model": ctx.settings.vision_model, "key_set": bool(ctx.settings.anthropic_api_key)},
+            "vision": {"model": ctx.settings.vision_model, "key_set": bool(ctx.settings.anthropic_api_key),
+                       "ai": local_ai.chosen(ctx.settings),  # "local": Snap reads photos with the local AI
+                       "local_model": ctx.settings.local_vision_model or None,
+                       "ready": vision_ready()},
             "coach": {"model": ctx.settings.coach_model, "key_set": bool(ctx.settings.anthropic_api_key)},
             "data_dir": {"path": str(data_dir), "used_mb": round(size / 1e6, 1),
                          "disk_free_gb": round(usage.free / 1e9, 1)},

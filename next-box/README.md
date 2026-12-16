@@ -452,6 +452,33 @@ Closing the loop:
   7/30/90/365 days. Each page says when it was snapped or written, with the date when that was another
   day (a label snapped the next morning).
 
+## Snap with a local AI (photos stay home)
+Snap normally sends the photo to Anthropic's AI (Claude) to read the marks and the handwriting. If this PC has a
+good graphics card, a local AI can read them instead, so journal photos never leave the house. It only works
+on a Next Box at home (not a hosted one). The AI helpers (Break it down, Look back on my week) still use
+Anthropic either way.
+
+1. Install Ollama (ollama.com) on this PC and get a model that reads pictures, for example
+   `ollama pull qwen2.5vl:7b` (on a 16 GB graphics card, a 7-12B vision model is a good start).
+2. Add these lines to `.env` with `nano .env`:
+   ```
+   NEXTBOX_AI=local
+   NEXTBOX_LOCAL_VISION_MODEL=qwen2.5vl:7b
+   ```
+   (`NEXTBOX_LOCAL_AI_URL` is `http://127.0.0.1:11434` unless you set it; it must be this PC or an address on
+   your home network.)
+3. Try it on one of your own photos. This changes nothing (no task, journal page or read-back is saved), and
+   shows what the AI read, how long it took and which AI read it:
+   ```
+   .venv/bin/nextbox snap try ~/Pictures/journal-page.jpg
+   ```
+   Not right? Try another model, or `--marks simple` to read with the plain ✓ → ✗ marks.
+4. When you're happy: `systemctl --user restart nextbox`. `.venv/bin/nextbox doctor` then says Snap uses the
+   local AI and that it answers. To go back to Claude, delete the `NEXTBOX_AI` line and restart.
+
+A local model is slower than the cloud (Snap waits up to 2 minutes) and can read handwriting less well, so
+try it with `snap try` first.
+
 ## Friends and notes
 Like Snapchat, but for label printers: friends send each other a note, a doodle, a photo or a heart, and
 each one can come out of your printer, only when you tap **Print** and say yes.
@@ -839,6 +866,8 @@ Last, delete the move file on the new PC, wherever you put it (for example
   your shell history, or anything with a long code starting `eyJ` (that's a tunnel token).
 - Snap or Break it down says it needs an AI key: put `ANTHROPIC_API_KEY` in `.env`, then
   `systemctl --user restart nextbox`.
+- Snap uses a local AI and a read-back fails: run `.venv/bin/nextbox doctor` (does the local AI answer, does it
+  have the model?) and `.venv/bin/nextbox snap try PHOTO`, which says what went wrong in one sentence.
 - `printer_reachable: false`: check that the printer is on and awake and on the same network as this
   PC, and give it a DHCP reservation so its IP stays fixed (its settings page shows the address: on a
   QL-1110NWB hold the Cutter button for 2 seconds).

@@ -1,0 +1,236 @@
+"""Snap's read-back with a local AI (Ollama) on the owner's own computer, so photos never leave the house.
+
+`NEXTBOX_AI=local` (SPEC §8) swaps `scan.claude_vision` for `local_vision`: the same VisionFn, the same prompt
+(`scan.build_prompt`, never a copy of it), the same reply format (`scan.reply_format`, sent to Ollama's
+POST /api/chat as `format`, its structured output) and the same ReadBack back. Anything that goes wrong is a
+`scan.ReadBackFailed` with one plain sentence that never quotes the reply, like claude_vision's.
+
+Home only: a hosted Next Box (`Settings.hosted`) can't reach a home network, so there `NEXTBOX_AI=local` is
+refused. The address (`NEXTBOX_LOCAL_AI_URL`) must be http(s) to this computer (loopback) or a private home
+network address (10.x, 172.16-31.x, 192.168.x, fc00::/7); anything else is refused before a photo is sent.
+
+Only when someone taps Read back (or the owner runs `nextbox snap try`): never automatic. Neither what was sent
+nor what came back is logged or kept here.
+"""
+from __future__ import annotations
+
+import base64
+import functools
+import ipaddress
+import socket
+
+import httpx
+
+from .config import shown_url
+from .scan import ReadBack, ReadBackFailed, VisionFn, build_prompt, reply_format
+
+CLOUD, LOCAL = "anthropic", "local"
+DEFAULT_URL = "http://127.0.0.1:11434"  # Ollama on this computer
+TIMEOUT = 120.0  # seconds: a local model on a home graphics card is slower than the cloud
+TAGS_TIMEOUT = 5.0  # doctor's "does it answer?" (GET /api/tags) never waits long
+
+# What Snap (and doctor, and `nextbox snap try`) say when the local AI is set up wrong: one sentence each.
+UNKNOWN_AI = "NEXTBOX_AI must be anthropic or local; fix it in .env, then restart Next Box."
+HOSTED_REFUSED = ("A hosted Next Box can't reach a local AI on your home network, so Snap is off: delete "
+                  "NEXTBOX_AI=local in your host's environment settings, then redeploy.")
+NO_MODEL = ("Snap is set to use a local AI but no model is named: set NEXTBOX_LOCAL_VISION_MODEL in .env, "
+            "then restart Next Box.")
+BAD_URL = ("NEXTBOX_LOCAL_AI_URL must be an http address on this computer or your home network "
+           "(like http://127.0.0.1:11434).")
+ASK_OWNER = "Snap can't read photos on this Next Box yet. Ask your Next Box owner."
+
+# Why reading one photo failed (scan.ReadBackFailed: kept in the scan and the event log, so never the reply).
+NOT_RUNNING = "The local AI didn't answer: is Ollama running on that computer?"
+TIMED_OUT = "The local AI took longer than {s} seconds to read the photo."
+NO_SUCH_MODEL = "The local AI doesn't have the model {model}: run ollama pull {model} on that computer."
+BAD_REPLY = "The local AI's answer wasn't a read-back Next Box could use."
+ERROR_STATUS = "The local AI answered with an error (status {status})."
+UNREACHABLE = "The local AI couldn't be reached ({kind})."
+
+# A home network: loopback, plus the private ranges a router hands out. Not link-local (169.254.x, where cloud
+# metadata services live), not carrier-grade NAT, not anything public.
+HOME_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7"))
+
+
+def chosen(settings) -> str:
+    """Which AI reads Snap's photos: "anthropic" (the default) or "local"; anything else as typed."""
+    return (getattr(settings, "ai", "") or CLOUD).strip().lower()
+
+
+def uses_local(settings) -> bool:
+    return chosen(settings) == LOCAL
+
+
+def _home_ip(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%")[0])  # an IPv6 zone (fe80::1%eth0) never counts
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip in net for net in HOME_NETWORKS if net.version == ip.version)
+
+
+def _parts(url: str) -> httpx.URL:
+    try:
+        u = httpx.URL((url or "").strip())
+    except Exception:
+        raise ValueError(BAD_URL) from None
+    if u.scheme not in ("http", "https") or not u.host or u.userinfo or u.query or u.fragment:
+        raise ValueError(BAD_URL)
+    return u
+
+
+def resolve(url: str) -> tuple[httpx.URL, str | None]:
+    """The local AI's address, checked: http(s) to loopback or a private home-network address, by IP or by a name
+    whose every address is one. Returns the address and, for a name, the address it was checked at (which the
+    request then connects to, never to a second lookup). A ValueError (BAD_URL) otherwise."""
+    u = _parts(url)
+    host = u.host
+    if host.lower() == "localhost" or _home_ip(host):
+        return u, None
+    try:
+        found = [info[4][0] for info in socket.getaddrinfo(host, u.port or 80, proto=socket.IPPROTO_TCP)]
+    except (OSError, UnicodeError):
+        found = []
+    if not found or not all(_home_ip(a) for a in found):
+        raise ValueError(BAD_URL)
+    return u, found[0].split("%")[0]
+
+
+def check_url(url: str) -> str:
+    """resolve(), as the address without a trailing slash."""
+    return str(resolve(url)[0]).rstrip("/")
+
+
+def _request(url: str, path: str) -> tuple[str, dict, dict]:
+    """(where to send it, headers, extensions) for one request to the local AI, pinned to the checked address."""
+    u, ip = resolve(url)
+    if ip is None:
+        return str(u).rstrip("/") + path, {}, {}
+    extensions = {"sni_hostname": u.host} if u.scheme == "https" else {}
+    return str(u.copy_with(host=ip)).rstrip("/") + path, {"Host": u.netloc.decode()}, extensions
+
+
+@functools.lru_cache(maxsize=8)
+def _checked_once(url: str) -> str | None:
+    """check_url for the "is Snap ready?" questions (every /auth/me), so a name isn't looked up each time.
+    Reading a photo always checks afresh."""
+    try:
+        check_url(url)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def setup_problem(settings) -> str | None:
+    """Why Snap can't use the AI NEXTBOX_AI names, in one sentence for the owner, or None when it's set up
+    (whether it answers is found out when a photo is read). Only for NEXTBOX_AI other than anthropic: the cloud's
+    missing key has its own words (coach.NO_KEY_OWNER)."""
+    which = chosen(settings)
+    if which not in (CLOUD, LOCAL):
+        return UNKNOWN_AI
+    if which == CLOUD:
+        return None
+    if settings.hosted:
+        return HOSTED_REFUSED
+    if not (settings.local_vision_model or "").strip():
+        return NO_MODEL
+    return _checked_once((settings.local_ai_url or DEFAULT_URL).strip())
+
+
+def _inline(schema: dict) -> dict:
+    """The reply format's JSON schema with its $refs written out, which every Ollama version's grammar reads."""
+    defs = schema.get("$defs", {})
+
+    def walk(node):
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return walk(defs[node["$ref"].rsplit("/", 1)[-1]])
+            return {k: walk(v) for k, v in node.items() if k != "$defs"}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+
+    return walk(schema)
+
+
+def chat_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict]) -> dict:
+    """What POST /api/chat gets for one photo: build_prompt's text, the photo, and the reply format as `format`."""
+    return {
+        "model": model,
+        "stream": False,
+        "format": _inline(reply_format(marks).model_json_schema()),
+        "options": {"temperature": 0},
+        "messages": [{"role": "user", "content": build_prompt(marks, manifest),
+                      "images": [base64.standard_b64encode(image).decode()]}],
+    }
+
+
+def _transport() -> httpx.BaseTransport | None:
+    """The real network (None: httpx's own). Tests swap in a stand-in (conftest), so they never reach a real AI."""
+    return None
+
+
+def local_vision(settings, marks: list[dict] | None = None, *, transport: httpx.BaseTransport | None = None,
+                 timeout: float = TIMEOUT) -> VisionFn:
+    """Reads one person's photos with the local AI: `marks` are theirs (marks.effective of their prefs), or the
+    simple ones. Same signature and same ReadBack as scan.claude_vision."""
+    model = (settings.local_vision_model or "").strip()
+
+    def run(image: bytes, media_type: str, manifest: list[dict]) -> ReadBack:
+        problem = setup_problem(settings) if uses_local(settings) else UNKNOWN_AI
+        if problem:
+            raise ReadBackFailed(problem)
+        try:  # afresh: the name may point elsewhere now
+            where, headers, extensions = _request((settings.local_ai_url or DEFAULT_URL).strip(), "/api/chat")
+        except ValueError as exc:
+            raise ReadBackFailed(str(exc)) from None
+        body = chat_body(model, marks, image, manifest)
+        try:
+            with httpx.Client(timeout=timeout, transport=transport or _transport(), follow_redirects=False,
+                              trust_env=False) as client:  # never through a proxy: it's on this network
+                r = client.post(where, json=body, headers=headers, extensions=extensions)
+        except httpx.TimeoutException:
+            raise ReadBackFailed(TIMED_OUT.format(s=int(timeout))) from None
+        except httpx.ConnectError:
+            raise ReadBackFailed(NOT_RUNNING) from None
+        except httpx.HTTPError as exc:
+            raise ReadBackFailed(UNREACHABLE.format(kind=type(exc).__name__)) from None
+        if r.status_code == 404:  # Ollama: model "…" not found, try pulling it first
+            raise ReadBackFailed(NO_SUCH_MODEL.format(model=model[:80]))
+        if r.status_code != 200:
+            raise ReadBackFailed(ERROR_STATUS.format(status=r.status_code))
+        try:
+            content = r.json()["message"]["content"]
+            parsed = reply_format(marks).model_validate_json(content)  # its errors quote the reply: never shown
+        except Exception:
+            raise ReadBackFailed(BAD_REPLY) from None
+        return ReadBack.model_validate(parsed.model_dump())
+
+    return run
+
+
+def list_models(settings, *, transport: httpx.BaseTransport | None = None) -> list[str]:
+    """The models the local AI has (GET /api/tags), for doctor. Raises ValueError (BAD_URL) or httpx errors."""
+    where, headers, extensions = _request((settings.local_ai_url or DEFAULT_URL).strip(), "/api/tags")
+    with httpx.Client(timeout=TAGS_TIMEOUT, transport=transport or _transport(), follow_redirects=False,
+                      trust_env=False) as client:
+        r = client.get(where, headers=headers, extensions=extensions)
+        r.raise_for_status()
+        return [m.get("name") or m.get("model") or "" for m in r.json().get("models", [])]
+
+
+def has_model(names: list[str], model: str) -> bool:
+    """Ollama names "llava" as "llava:latest"."""
+    model = model.strip()
+    return model in names or (":" not in model and f"{model}:latest" in names)
+
+
+def describe(settings) -> str:
+    """Which AI reads Snap's photos, in words: the first line of `nextbox snap try`."""
+    if uses_local(settings):
+        return (f"the local AI ({(settings.local_vision_model or '').strip() or 'no model named'} at "
+                f"{shown_url(settings.local_ai_url or DEFAULT_URL)})")
+    return f"Anthropic's AI in the cloud ({settings.vision_model})"

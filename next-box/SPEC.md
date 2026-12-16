@@ -474,6 +474,32 @@ tables. See §16.
    Without it a HEIC photo gets 415 with `scan.HEIC_HELP` (the iPhone Settings app → Camera → Formats →
    Most Compatible, or share it as a JPEG).
 7. Without an AI key Snap can't read anything: see §27 for the 503 and `scan_ready`.
+8. **A local AI instead** (`nextbox/local_ai.py`, home only): `NEXTBOX_AI` is `anthropic` (the default, Claude as
+   above) or `local`, a local AI (Ollama) on this computer or the home network, so photos never leave the house.
+   `NEXTBOX_LOCAL_AI_URL` (default `http://127.0.0.1:11434`) must be http(s) to loopback or a private home-network
+   address (10/8, 172.16/12, 192.168/16, fc00::/7; a name only when every address it has is one, and the request
+   connects to the address that was checked); `NEXTBOX_LOCAL_VISION_MODEL` has no default (`.env.example` names
+   an example). `scan.vision_for` picks `local_ai.local_vision` instead of `scan.claude_vision` in the server
+   (`POST /scan`, retry) and `nextbox scan`: the same VisionFn and ReadBack, the same prompt (`scan.build_prompt`,
+   never a copy) and the same reply format (`scan.reply_format`, sent as Ollama's `format` to `POST /api/chat`,
+   `stream: false`, the photo base64 in `images`, temperature 0, 120 s timeout, no proxy). A bad or cut-short
+   reply, a timeout, nothing answering, a missing model (404) or another status is a `scan.ReadBackFailed` with
+   one sentence that never quotes the reply, so the read-back fails as with the cloud (photo kept, Try again).
+   The local AI needs no `ANTHROPIC_API_KEY`: `scan_ready` is true once a model is named and the address is a
+   home one (`local_ai.setup_problem`). Otherwise `POST /scan` answers 503 with that one sentence to a superadmin
+   (`local_ai.NO_MODEL`, `BAD_URL`, `UNKNOWN_AI`; others get `local_ai.ASK_OWNER`), and `GET /auth/me` gives it as
+   `scan_problem` with `scan_ai: "local"`; the Snap tab then says so, and when it's ready it says the photo is
+   read by a local AI on the owner's computer and stays there (`#snapWho`). **Hosted refuses it**
+   (`local_ai.HOSTED_REFUSED`: a hosting company can't reach a home network), so Snap is off there until
+   `NEXTBOX_AI=local` is deleted; doctor flags it. `nextbox doctor` says which AI Snap uses and, for the local one,
+   whether it answers and has the model (`GET /api/tags`, nothing read; `doctor.snap_ai_check`). `GET /about` says
+   `local_ai` (home only) and privacy.html says photos stay on the owner's computer then. The AI helpers (§27) stay
+   on Anthropic. Like the cloud, it runs only when someone taps Read back, and nothing sent or returned is logged.
+   - `nextbox snap try PHOTO [--marks mine|simple|<preset>]`: reads one photo with the configured AI and prints
+     which AI read it (cloud or local, the model) and how many seconds it took, the ticket code, each row with
+     its mark and confidence, the notes and the win. For the owner's own terminal: it changes nothing (no task,
+     journal page, read-back or event) and writes what it read nowhere but the screen. Refused when hosted;
+     every problem is one sentence and exit 1, never a traceback.
 
 ## 9. Phase checklist
 ### Phase A: desktop
@@ -829,7 +855,8 @@ button and the Look back card says the same thing instead of its button. Snap ne
 (and without a stand-in vision in tests) `POST /scan` and `/scan/{id}/retry` answer the same 503 before
 anything is read or counted against the hour's photos, `GET /auth/me` says `scan_ready: false` (separate from
 `ai_ready`, which also counts a stand-in coach), the Snap tab's photo buttons are off with that note, and
-`nextbox scan` and `nextbox doctor` say how to add the key. Model: `NEXTBOX_COACH_MODEL` (default `claude-opus-5-5`, in `Settings.redacted()` and
+`nextbox scan` and `nextbox doctor` say how to add the key (with `NEXTBOX_AI=local` Snap needs no key, §8.8; the AI
+helpers below always use Anthropic, local AI or not: `coach.py` is unchanged). Model: `NEXTBOX_COACH_MODEL` (default `claude-opus-5-5`, in `Settings.redacted()` and
 diagnostics). Each call: `client.beta.messages.parse` with a pydantic output format, effort low, the
 server-side refusal fallback (`fallbacks="default"`), 60 s timeout, 2 SDK retries; stable instructions
 (no dates or names) and the person's data in the user message inside `<task>`/`<week>`, marked as data.
@@ -1075,7 +1102,7 @@ list, so "Your own" brings it back; changing a preset's marks makes them their o
   marks it was read with (`marks`), so changing them later never changes what an earlier photo meant. A "note" row
   shows "Row 2: ◐ half done: <task>. Noted, nothing changed."; applied and waiting rows say which mark it was in
   their words (not on Simple). Drops always wait for Confirm. The marks go to Anthropic only with a photo the person
-  sent (TERMS_VERSION 5; privacy.html says so). Handwriting never goes into notes.
+  sent (TERMS_VERSION 5; privacy.html says so), or with `NEXTBOX_AI=local` only to the local AI (§8.8). Handwriting never goes into notes.
 - `GET /settings/marks`: presets, actions, the symbols Settings offers (✓ ✗ → > < × • ○ ● ◐ ★ ! ? – /, and letters
   can be typed) and the person's marks now. `GET /settings/marks/legend.png?style=|marks=` draws the legend as the
   daily label prints it (in Easy-to-read text when that's on) for the "On your labels" preview; nothing prints.
@@ -1393,7 +1420,8 @@ journal, friends and database (PostgreSQL through `DATABASE_URL`, copied from th
   words on the Preview only line, the setup questions' label-printer answer, the printer cards and every preview;
   Admin → Printers says printing is from each person's own device and hides the add row and the Advanced form; the
   no-AI-key hint for the owner says to add the key in the host's settings and redeploy (`server.NO_KEY_OWNER_HOSTED`,
-  app.js `NO_KEY_STEPS_HOSTED`); the version banner's `how` is
+  app.js `NO_KEY_STEPS_HOSTED`); `NEXTBOX_AI=local` is refused (no home network to reach: Snap is off with
+  `local_ai.HOSTED_REFUSED`, doctor flags it and `nextbox snap try` refuses, §8.8); the version banner's `how` is
   "<NEXTBOX_HOSTING> redeploys when the branch is pushed." (the update check still compares versions). No "Move to
   another PC" or tunnel hints apply: those scripts are for the home PC.
 - **Who runs it.** `GET /about` has `hosting` (`NEXTBOX_HOSTING`, or "the hosting company" when hosted and unset)

@@ -323,6 +323,15 @@ def claude_vision(settings, marks: list[dict] | None = None) -> VisionFn:
     return run
 
 
+def vision_for(settings, marks: list[dict] | None = None) -> VisionFn:
+    """The read-back NEXTBOX_AI picks: claude_vision (the default) or, with NEXTBOX_AI=local, the local AI on
+    this computer or the home network (nextbox/local_ai.py). Same prompt, same ReadBack."""
+    from . import local_ai
+    if local_ai.chosen(settings) != local_ai.CLOUD:  # "local" (or a typo, which then says so instead of reading)
+        return local_ai.local_vision(settings, marks)
+    return claude_vision(settings, marks)
+
+
 # --- which ticket ---------------------------------------------------------------------------------
 def _find_label(ctx: Context, code: str | None, label_id: str | None) -> dict | None:
     """Your own ticket by its code, however it was typed or read. Just the last 4 characters

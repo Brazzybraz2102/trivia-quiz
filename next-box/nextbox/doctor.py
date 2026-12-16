@@ -1,7 +1,8 @@
 """`nextbox doctor`: check the setup one step at a time and say exactly what to fix.
 
 Never prints secrets: it only says whether each one is set. `nextbox doctor --json` gives the same checks
-as JSON for the top-bar status icon. Neither one calls Anthropic or a linked app, or prints a label.
+as JSON for the top-bar status icon. Neither one calls Anthropic or a linked app, or prints a label. With
+NEXTBOX_AI=local it asks the local AI which models it has (GET /api/tags), which reads no photo.
 """
 from __future__ import annotations
 
@@ -281,6 +282,34 @@ def _database_check(settings: Settings, say) -> bool:
         return False
 
 
+def snap_ai_check(settings: Settings, say, transport=None) -> None:
+    """One line: which AI Snap reads photos with (NEXTBOX_AI). For the local AI: is it set up for this Next Box,
+    does it answer, and does it have the model (GET /api/tags, nothing read). Never a secret, never a photo."""
+    from . import local_ai
+    which = local_ai.chosen(settings)
+    if which == local_ai.CLOUD:
+        say(NOTE, f"Snap reads photos with Anthropic's AI in the cloud ({settings.vision_model})")
+        return
+    problem = local_ai.setup_problem(settings)
+    if problem:  # each says what to change, and where
+        say(BAD, "Snap can't read photos: NEXTBOX_AI isn't set up right" if which != local_ai.LOCAL
+            else "Snap is set to use a local AI and can't", problem)
+        return
+    model = settings.local_vision_model.strip()
+    where = local_ai.shown_url(settings.local_ai_url)
+    try:
+        names = local_ai.list_models(settings, transport=transport)
+    except Exception:  # down, refused, or not Ollama: its own words aren't needed
+        say(BAD, f"Snap uses the local AI at {where}, and nothing answers there",
+            "start Ollama on that computer (ollama serve, or: sudo systemctl start ollama)")
+        return
+    if not local_ai.has_model(names, model):
+        say(BAD, f"Snap uses the local AI at {where}, which doesn't have the model {model}",
+            f"on that computer: ollama pull {model}")
+        return
+    say(OK, f"Snap reads photos with the local AI at {where} ({model}): photos stay on your own computer")
+
+
 HOSTED_SKIPPED = ("hosted on {host}: visitors come from the internet, and there's no printer, home network or "
                   "background service here, so those checks are skipped")
 HOSTED_SETTINGS = "the host's environment settings"  # where .env lines live on a hosted Next Box
@@ -305,6 +334,7 @@ def _hosted_checks(settings: Settings, accounts: Accounts | None, say) -> bool:
     else:
         say(BAD, "ANTHROPIC_API_KEY is missing: Snap (marks and handwriting) and the AI helpers won't work",
             f"add it in {HOSTED_SETTINGS} (console.anthropic.com → API keys), then redeploy")
+    snap_ai_check(settings, say)
     from .scan import heic_supported
     if not heic_supported():
         say(NOTE, "iPhone HEIC photos can't be opened (people are asked to send a JPEG)",
@@ -356,11 +386,16 @@ def _checks(settings: Settings, accounts: Accounts | None, say) -> bool:
         accounts = Accounts(settings.data_dir)
     say(OK if settings.server_key else BAD, "NEXTBOX_KEY is set" if settings.server_key else "NEXTBOX_KEY is missing",
         "" if settings.server_key else "run ~/.local/share/nextbox/app/scripts/install.sh again; it makes one for you")
+    from .local_ai import uses_local
     if settings.anthropic_api_key:
         say(OK, "ANTHROPIC_API_KEY is set")
+    elif uses_local(settings):  # Snap doesn't need it; the AI helpers still do
+        say(NOTE, "ANTHROPIC_API_KEY is missing: the AI helpers (Break it down, Look back on my week) won't work",
+            "if you want them: put it in .env (console.anthropic.com → API keys), then: systemctl --user restart nextbox")
     else:
         say(BAD, "ANTHROPIC_API_KEY is missing: Snap (marks and handwriting) and the AI helpers won't work",
             "put it in .env (console.anthropic.com → API keys), then: systemctl --user restart nextbox")
+    snap_ai_check(settings, say)
     from .scan import heic_supported
     if not heic_supported():
         say(NOTE, "iPhone HEIC photos can't be opened (people are asked to send a JPEG)",

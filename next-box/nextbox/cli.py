@@ -18,6 +18,7 @@ from . import jobs, printer, scan
 from .auth import Accounts, AuthError, default_prefs
 from .config import PROJECT_DIR, app_version, load_settings
 from .connections import Connections
+from .marks import PRESETS
 from .jobs import Context
 from .mylist import LocalTasks, Tags, parse_dump
 from .printers import Printers
@@ -343,6 +344,80 @@ def _move(settings, args) -> int:
         return 1
 
 
+SNAP_TRY_HOSTED = ("nextbox snap try is for a Next Box at home: on a hosted one, try Snap in the web app "
+                   "instead.")
+
+
+def snap_problem(settings) -> str | None:
+    """Why this computer can't read a photo with the AI Snap uses (NEXTBOX_AI), in one sentence, or None."""
+    from . import local_ai
+    if local_ai.chosen(settings) != local_ai.CLOUD:
+        return local_ai.setup_problem(settings)
+    return None if settings.anthropic_api_key else coaching.NO_KEY_OWNER
+
+
+MARK_WORDS = {"done": "done", "tomorrow": "move to tomorrow", "drop": "drop", "note": "note", "none": "no mark"}
+
+
+def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.VisionFn | None = None) -> int:
+    """`nextbox snap try PHOTO`: read one photo with the AI Snap uses and print, in plain words, what it read. For
+    the owner's own terminal: it changes nothing (no task, journal page, read-back or event) and nothing it read is
+    written anywhere but this screen. Every problem is one sentence and exit 1, never a traceback."""
+    import time
+
+    from . import local_ai
+    from .marks import effective
+    if settings.hosted:
+        print(SNAP_TRY_HOSTED, file=sys.stderr)
+        return 1
+    problem = None if vision else snap_problem(settings)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
+    try:
+        raw = photo.read_bytes()
+    except OSError:
+        print(f"Can't open that photo: {photo}", file=sys.stderr)
+        return 1
+    try:
+        data, media = scan.prepare_photo(raw)
+    except scan.PhotoError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    marks = effective(prefs) if which_marks == "mine" else effective({"mark_style": which_marks})
+    fn = vision or scan.vision_for(settings, marks)
+    start = time.monotonic()
+    try:
+        read = fn(data, media, [])
+    except scan.ReadBackFailed as exc:  # its own words, and never the reply
+        why = str(exc)
+        print(why if why.endswith((".", "?")) else f"Reading the photo didn't work ({why}).", file=sys.stderr)
+        return 1
+    except Exception as exc:  # the cloud's errors: their kind only (their words could quote the reply)
+        print(f"Reading the photo didn't work ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    took = time.monotonic() - start
+    print(f"Read by {local_ai.describe(settings)} in {took:.1f} seconds.")
+    print(f"Ticket code: {read.label_code or 'none read'}")
+    if not read.rows:
+        print("Rows: none read")
+    for r in read.rows:
+        own = marks[r.which - 1] if 0 < r.which <= len(marks) else None
+        mark = MARK_WORDS.get(r.mark, r.mark) + (f" (your mark {own.get('symbol') or 'a line through'})" if own
+                                                 and which_marks != "simple" else "")
+        odd = f", looks {r.note}" if r.note else ""
+        print(f"Row {r.row}: {mark}, {round(r.confidence * 100)}% sure{odd}")
+    if read.notes.strip():
+        print("Notes:")
+        for line in read.notes.splitlines():
+            print(f"  {line}")
+    else:
+        print("Notes: none")
+    print(f"Win: {read.win.strip() or 'none'}")
+    print("Nothing was changed: no task, journal page or read-back was saved.")
+    return 0
+
+
 # Still allowed once Next Box has moved to another PC: none of them serves, prints or changes anything.
 WHEN_MOVED_AWAY = {"move", "doctor", "db", "status", "printed"}
 
@@ -374,6 +449,12 @@ def main(argv: list[str] | None = None) -> int:
     sc = sub.add_parser("scan", help="read back a photo of a marked-up label")
     sc.add_argument("photo", type=Path)
     sc.add_argument("--label", help="label code (#abc123) if the photo cuts it off")
+    sn = sub.add_parser("snap", help="Snap's read-back, tried on your own photos (changes nothing)")
+    sns = sn.add_subparsers(dest="snap_cmd", required=True)
+    st = sns.add_parser("try", help="read one photo with the AI Snap uses and print what it read; changes nothing")
+    st.add_argument("photo", type=Path)
+    st.add_argument("--marks", default="mine", choices=["mine", *PRESETS],
+                    help="whose marks to read: yours (from Settings, the default) or a preset like simple")
     cf = sub.add_parser("confirm", help="review a scan's pending items one by one")
     cf.add_argument("scan_id")
     sub.add_parser("serve", help="run the HTTP server")
@@ -586,13 +667,16 @@ def main(argv: list[str] | None = None) -> int:
                 flag = " (dry)" if r["dry_run"] else ""
                 print(f"#{r['id']}  {r['created_at']}  {r['kind']:<5} {r['source']:<6} {r['title'][:40]}{flag}")
             return 0
+        if args.cmd == "snap":
+            return snap_try(settings, args.photo, args.marks, ctx.prefs)
         if args.cmd == "scan":
-            if not settings.anthropic_api_key:  # reading a photo needs it: say so instead of failing
-                print(coaching.NO_KEY_OWNER, file=sys.stderr)
+            problem = snap_problem(settings)
+            if problem:  # reading a photo needs a key or a local AI: say so instead of failing
+                print(problem, file=sys.stderr)
                 return 1
             data, media = scan.prepare_photo(args.photo.read_bytes())
             from .marks import effective
-            rec = scan.scan_photo(ctx, scan.claude_vision(settings, effective(ctx.prefs)), data, media,
+            rec = scan.scan_photo(ctx, scan.vision_for(settings, effective(ctx.prefs)), data, media,
                                   (args.label or "").lstrip("#") or None)
             print(json.dumps(rec, indent=2, ensure_ascii=False))
             if rec["needs_confirmation"]:

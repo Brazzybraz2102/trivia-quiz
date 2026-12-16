@@ -46,6 +46,12 @@ class Settings:
     printer_model: str = "QL-1110NWB"
     vision_model: str = "claude-sonnet-5-5"
     coach_model: str = "claude-opus-5-5"  # "Break it down" and the weekly look-back (nextbox/coach.py)
+    # NEXTBOX_AI: which AI reads Snap's photos. "anthropic" (Claude, in the cloud) or "local": a local AI (Ollama)
+    # on this computer or the home network (nextbox/local_ai.py, SPEC §8), so photos never leave the house.
+    # Home only: refused when hosted. The AI helpers (coach.py) stay on Anthropic either way.
+    ai: str = "anthropic"
+    local_ai_url: str = "http://127.0.0.1:11434"  # NEXTBOX_LOCAL_AI_URL: loopback or a private home-network address
+    local_vision_model: str = ""  # NEXTBOX_LOCAL_VISION_MODEL: no default; .env.example names an example
     host: str = "0.0.0.0"
     port: int = 8787
     retention_days: int = 90  # tickets and scans older than this are deleted at startup
@@ -71,8 +77,24 @@ class Settings:
             "label": self.label,
             "vision_model": self.vision_model,
             "coach_model": self.coach_model,
+            "ai": self.ai,
+            "local_ai_url": shown_url(self.local_ai_url) if self.ai == "local" else None,
+            "local_vision_model": (self.local_vision_model or None) if self.ai == "local" else None,
             "hosted": self.hosted,
         }
+
+
+def shown_url(url: str) -> str:
+    """The address as safe to show (doctor, `nextbox status`, diagnostics): scheme, host and port only."""
+    import httpx
+    try:
+        u = httpx.URL((url or "").strip())
+        if u.scheme and u.host:
+            host = f"[{u.host}]" if ":" in u.host else u.host
+            return f"{u.scheme}://{host}" + (f":{u.port}" if u.port else "")
+    except Exception:
+        pass
+    return "(not a web address)"
 
 
 def release_branch(path: Path | None = None) -> str:
@@ -145,6 +167,9 @@ def load_settings(env_file: Path | None = None) -> Settings:
         label=e("NEXTBOX_LABEL", "62"),
         vision_model=e("NEXTBOX_VISION_MODEL", "claude-sonnet-5-5"),
         coach_model=e("NEXTBOX_COACH_MODEL", "claude-opus-5-5"),
+        ai=(e("NEXTBOX_AI") or "").strip().lower() or "anthropic",
+        local_ai_url=(e("NEXTBOX_LOCAL_AI_URL") or "").strip() or "http://127.0.0.1:11434",
+        local_vision_model=(e("NEXTBOX_LOCAL_VISION_MODEL") or "").strip(),
         host=e("NEXTBOX_HOST", "0.0.0.0"),
         # PORT is how a hosting company says which port to listen on (Render: 10000). NEXTBOX_PORT wins.
         port=int(e("NEXTBOX_PORT") or e("PORT") or "8787"),

@@ -698,6 +698,7 @@ GOLDEN = {
 {database}
 ✓ NEXTBOX_KEY is set
 ✓ ANTHROPIC_API_KEY is set
+• Snap reads photos with Anthropic's AI in the cloud (claude-sonnet-5-5)
 ✓ 1 sign-in account(s)
 ✓ the background service is running
 {backups}
@@ -715,6 +716,7 @@ All good.
     → run ~/.local/share/nextbox/app/scripts/install.sh again; it makes one for you
 ✗ ANTHROPIC_API_KEY is missing: Snap (marks and handwriting) and the AI helpers won't work
     → put it in .env (console.anthropic.com → API keys), then: systemctl --user restart nextbox
+• Snap reads photos with Anthropic's AI in the cloud (claude-sonnet-5-5)
 • iPhone HEIC photos can't be opened (people are asked to send a JPEG)
     → to open them, in the Next Box folder: .venv/bin/pip install -c constraints.txt -e '.[heic]', then: systemctl --user restart nextbox
 ✗ no sign-in accounts yet
@@ -740,6 +742,7 @@ All good.
 {database}
 ✓ NEXTBOX_KEY is set
 ✓ ANTHROPIC_API_KEY is set
+• Snap reads photos with Anthropic's AI in the cloud (claude-sonnet-5-5)
 ✓ 2 sign-in account(s)
 • no background service here (that's fine if you start it with .venv/bin/nextbox serve)
 {backups}
@@ -764,6 +767,7 @@ All good.
 {database}
 ✓ NEXTBOX_KEY is set
 ✓ ANTHROPIC_API_KEY is set
+• Snap reads photos with Anthropic's AI in the cloud (claude-sonnet-5-5)
 ✓ 1 sign-in account(s)
 ✗ the background service is inactive
     → fix the line above, then: systemctl --user restart nextbox
@@ -782,6 +786,7 @@ All good.
 {database}
 ✓ NEXTBOX_KEY is set
 ✓ ANTHROPIC_API_KEY is set
+• Snap reads photos with Anthropic's AI in the cloud (claude-sonnet-5-5)
 ✓ 1 sign-in account(s)
 ✓ the background service is running
 {backups}

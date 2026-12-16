@@ -1647,12 +1647,17 @@ const NO_KEY_STEPS_HOSTED = "Add ANTHROPIC_API_KEY in your host's environment se
 const keySteps = () => (hosted() ? NO_KEY_STEPS_HOSTED : NO_KEY_STEPS);
 const noKeyText = () => (me?.role !== "superadmin" ? "Ask your Next Box owner to add an AI key."
   : hosted() ? `This needs an AI key. ${NO_KEY_STEPS_HOSTED}` : `This needs an AI key. ${NO_KEY_STEPS}`);
-// Snap reads photos with Claude. Without an AI key, say so here instead of offering a photo that can't be read.
+// Snap reads photos with Claude, or with a local AI on the owner's computer (NEXTBOX_AI=local: me.scan_ai).
+// Without an AI key (or a local AI that's set up), say so here instead of offering a photo that can't be read.
+const SNAP_WHO_CLOUD = "Your photo is read by Claude (Anthropic).";
+const SNAP_WHO_LOCAL = "Your photo is read by a local AI on your Next Box owner's own computer, and stays there.";
 function applySnapReady() {
-  const ready = me?.scan_ready !== false;
+  const ready = me?.scan_ready !== false, local = me?.scan_ai === "local";
   $("#snapCam").disabled = $("#snapLib").disabled = !ready;
   $("#snapNoKey").hidden = ready;
-  $("#snapNoKey").textContent = `Snap needs an AI key to read photos. ${me?.role === "superadmin" ? keySteps() : "Ask your Next Box owner to add one."}`;
+  $("#snapNoKey").textContent = local && me?.scan_problem ? me.scan_problem
+    : `Snap needs an AI key to read photos. ${me?.role === "superadmin" ? keySteps() : "Ask your Next Box owner to add one."}`;
+  $("#snapWho").textContent = local && ready ? SNAP_WHO_LOCAL : SNAP_WHO_CLOUD;
 }
 
 $("#scanGo").onclick = async () => {

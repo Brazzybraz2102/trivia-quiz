@@ -168,6 +168,21 @@ def no_anthropic_key(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_real_local_ai(monkeypatch):
+    """Tests never reach a real local AI (Ollama, NEXTBOX_AI=local) either: settings in the developer's environment
+    are hidden, and a request without a test's own stand-in transport (httpx.MockTransport) fails the test."""
+    import httpx
+
+    from nextbox import local_ai
+    for name in ("NEXTBOX_AI", "NEXTBOX_LOCAL_AI_URL", "NEXTBOX_LOCAL_VISION_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+
+    def boom(request):  # pytest.fail is a BaseException: no `except Exception` on the way can swallow it
+        pytest.fail("tests must never reach a real local AI")
+    monkeypatch.setattr(local_ai, "_transport", lambda: httpx.MockTransport(boom))
+
+
 @pytest.fixture
 def todo():
     return FakeTodoist([dict(t) for t in SAMPLE])
