@@ -11,8 +11,10 @@ and adds it to the desktop's autostart. It never imports Next Box. It only asks:
   `nextbox doctor --json` (the deep check: at start, every 10 minutes and on "Check now"),
   http://127.0.0.1:<port>/health and <public address>/version (every minute), and
   `systemctl --user is-active nextbox` and `systemctl is-active cloudflared`.
-It prints no labels, calls no AI, never opens Next Box's settings file and writes no log of its own. (When
-scripts/install-tray.sh starts it, whatever GTK warns about goes to ~/.cache/nextbox-tray/tray.log.)
+It prints no labels, calls no AI, never opens Next Box's settings file and writes no log of its own. (With
+NEXTBOX_AI=local, each doctor run asks the local AI for its list of models, GET /api/tags: no photo, no model
+loaded, nothing read.) (When scripts/install-tray.sh starts it, whatever GTK warns about goes to
+~/.cache/nextbox-tray/tray.log.)
 
 Everything above `main()` is plain Python with no PyGObject, so the tests import it on its own.
 """

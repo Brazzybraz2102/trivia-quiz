@@ -47,7 +47,7 @@ class Settings:
     vision_model: str = "claude-sonnet-5-5"
     coach_model: str = "claude-opus-5-5"  # "Break it down" and the weekly look-back (nextbox/coach.py)
     # NEXTBOX_AI: which AI reads Snap's photos. "anthropic" (Claude, in the cloud) or "local": a local AI (Ollama)
-    # on this computer or the home network (nextbox/local_ai.py, SPEC §8), so photos never leave the house.
+    # on this computer or the home network (nextbox/local_ai.py, SPEC §8), so photos are read at home, not by Anthropic.
     # Home only: refused when hosted. The AI helpers (coach.py) stay on Anthropic either way.
     ai: str = "anthropic"
     local_ai_url: str = "http://127.0.0.1:11434"  # NEXTBOX_LOCAL_AI_URL: loopback or a private home-network address

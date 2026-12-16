@@ -307,7 +307,7 @@ def snap_ai_check(settings: Settings, say, transport=None) -> None:
         say(BAD, f"Snap uses the local AI at {where}, which doesn't have the model {model}",
             f"on that computer: ollama pull {model}")
         return
-    say(OK, f"Snap reads photos with the local AI at {where} ({model}): photos stay on your own computer")
+    say(OK, f"Snap reads photos with the local AI at {where} ({model}): photos are read on your home network, never sent to Anthropic")
 
 
 HOSTED_SKIPPED = ("hosted on {host}: visitors come from the internet, and there's no printer, home network or "

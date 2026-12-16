@@ -852,7 +852,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 "password_reset": _reset_notice(user),
                 "ai_ready": ai_ready(),  # the AI helpers have a key (or a stand-in) to work with
                 "scan_ready": vision_ready(),  # Snap can read photos (its own stand-in in tests)
-                # Which AI reads Snap's photos ("local": on the owner's own computer, so they stay there), and when
+                # Which AI reads Snap's photos ("local": on the owner's home network, not Anthropic), and when
                 # Snap can't read them, why in one sentence (the owner's fix to a superadmin, "ask" to others).
                 "scan_ai": "local" if vision is None and local_ai.uses_local(ctx.settings) else "cloud",
                 "scan_problem": None if vision_ready() else snap_not_ready(user["role"]),
@@ -902,8 +902,9 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 "database": DB_NAMES.get(accounts.db.dialect.name, accounts.db.dialect.name),
                 "hosting": hosting,
                 "hosted": hosted,  # privacy.html adds "also runs the server and keeps its database"
-                # Snap reads photos with a local AI on the owner's computer (never hosted): privacy.html says the
-                # photos stay there instead of going to Anthropic.
+                "home": not hosted,  # privacy.html offers a local AI only where one can be set up
+                # Snap reads photos with a local AI on the owner's home network (never hosted): privacy.html says
+                # they're read there instead of going to Anthropic.
                 "local_ai": local_ai.uses_local(ctx.settings) and not hosted}
 
     @app.get("/version")

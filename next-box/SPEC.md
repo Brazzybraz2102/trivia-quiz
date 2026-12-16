@@ -475,7 +475,8 @@ tables. See §16.
    Most Compatible, or share it as a JPEG).
 7. Without an AI key Snap can't read anything: see §27 for the 503 and `scan_ready`.
 8. **A local AI instead** (`nextbox/local_ai.py`, home only): `NEXTBOX_AI` is `anthropic` (the default, Claude as
-   above) or `local`, a local AI (Ollama) on this computer or the home network, so photos never leave the house.
+   above) or `local`, a local AI (Ollama) on this computer or the home network, so photos are read at home and
+   never sent to Anthropic (the phone's upload still comes in the usual way, through the tunnel when away).
    `NEXTBOX_LOCAL_AI_URL` (default `http://127.0.0.1:11434`) must be http(s) to loopback or a private home-network
    address (10/8, 172.16/12, 192.168/16, fc00::/7; a name only when every address it has is one, and the request
    connects to the address that was checked); `NEXTBOX_LOCAL_VISION_MODEL` has no default (`.env.example` names
@@ -487,14 +488,18 @@ tables. See §16.
    one sentence that never quotes the reply, so the read-back fails as with the cloud (photo kept, Try again).
    The local AI needs no `ANTHROPIC_API_KEY`: `scan_ready` is true once a model is named and the address is a
    home one (`local_ai.setup_problem`). Otherwise `POST /scan` answers 503 with that one sentence to a superadmin
-   (`local_ai.NO_MODEL`, `BAD_URL`, `UNKNOWN_AI`; others get `local_ai.ASK_OWNER`), and `GET /auth/me` gives it as
+   (`local_ai.NO_MODEL`, `BAD_URL`, `NOT_FOUND`, `UNKNOWN_AI`; others get `local_ai.ASK_OWNER`; only a good address
+   check is cached, so a name that didn't resolve at boot is looked up again), and `GET /auth/me` gives it as
    `scan_problem` with `scan_ai: "local"`; the Snap tab then says so, and when it's ready it says the photo is
-   read by a local AI on the owner's computer and stays there (`#snapWho`). **Hosted refuses it**
+   read by a local AI on the owner's home network, not by Anthropic (`#snapWho`). **Hosted refuses it**
    (`local_ai.HOSTED_REFUSED`: a hosting company can't reach a home network), so Snap is off there until
    `NEXTBOX_AI=local` is deleted; doctor flags it. `nextbox doctor` says which AI Snap uses and, for the local one,
    whether it answers and has the model (`GET /api/tags`, nothing read; `doctor.snap_ai_check`). `GET /about` says
-   `local_ai` (home only) and privacy.html says photos stay on the owner's computer then. The AI helpers (§27) stay
-   on Anthropic. Like the cloud, it runs only when someone taps Read back, and nothing sent or returned is logged.
+   `local_ai` (home only) and privacy.html says photos are read on the owner's home network then (that sentence
+   only at home: `GET /about` `home`). The AI helpers (§27) stay on Anthropic. Like the cloud, it reads a photo
+   only when someone taps Read back, and nothing sent or returned is logged. The one background contact: the tray
+   runs `nextbox doctor --json` at start and every 10 minutes, and each run asks the local AI for its models
+   (`GET /api/tags`: no photo, no model loaded).
    - `nextbox snap try PHOTO [--marks mine|simple|<preset>]`: reads one photo with the configured AI and prints
      which AI read it (cloud or local, the model) and how many seconds it took, the ticket code, each row with
      its mark and confidence, the notes and the win. For the owner's own terminal: it changes nothing (no task,

@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from conftest import rows, tiny_jpeg
+from conftest import dump, rows, tiny_jpeg
 from nextbox import cli, doctor, local_ai, scan, server
 from nextbox.auth import Accounts
 from nextbox.config import PROJECT_DIR, Settings, load_settings
@@ -178,6 +178,26 @@ def test_a_name_is_checked_and_the_request_goes_to_the_address_it_was_checked_at
     assert str(seen[0].url) == "http://192.168.1.20:11434/api/chat" and seen[0].headers["host"] == "gpu-box.lan:11434"
 
 
+def test_a_name_that_doesnt_resolve_once_is_looked_up_again_and_says_so(tmp_path, monkeypatch):
+    # At boot, before the router answers: the lookup fails. That isn't kept, so once the name resolves Snap is ready.
+    import socket
+    answers = iter([socket.gaierror(-2, "Name or service not known"), [(2, 1, 6, "", ("192.168.1.20", 11434))]])
+
+    def getaddrinfo(host, *a, **k):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    s = local_settings(tmp_path, local_ai_url="http://gpu-box.lan:11434")
+    local_ai._checked_once.cache_clear()
+    problem = local_ai.setup_problem(s)
+    assert problem == local_ai.NOT_FOUND.format(host="gpu-box.lan") and problem != local_ai.BAD_URL
+    assert "gpu-box.lan" in problem and "must be an http address" not in problem
+    assert local_ai.setup_problem(s) is None  # looked up again, and now it's home
+    assert local_ai.setup_problem(s) is None  # a good answer is kept: no third lookup (the iterator is empty)
+
+
 def test_no_model_or_an_unknown_ai_is_one_plain_sentence(tmp_path):
     assert local_ai.setup_problem(local_settings(tmp_path, local_vision_model="")) == local_ai.NO_MODEL
     assert "set NEXTBOX_LOCAL_VISION_MODEL" in local_ai.NO_MODEL
@@ -257,10 +277,18 @@ def test_about_and_the_pages_say_photos_stay_home(ctx):
     anon = login("sam", "sam password")
     assert anon.get("/about").json()["local_ai"] is True
     privacy = (Path(server.WEB_DIR) / "privacy.html").read_text()
-    assert "set it to read photos with a local AI on their own computer" in privacy
-    assert 'data-needs="local_ai"' in privacy
+    assert anon.get("/about").json()["home"] is True
+    assert "set it to read photos with a local AI at\n    home" in privacy
+    assert 'data-needs="local_ai"' in privacy and '<span data-needs="home" hidden>That\'s unless' in privacy
     js = (Path(server.WEB_DIR) / "app.js").read_text()
     assert 'me?.scan_ai === "local"' in js and "SNAP_WHO_LOCAL" in js
+    # The local AI may be another computer on the home network (plain http over it), so no page says the photo
+    # stays on one computer: only that it's read on the home network and not sent to Anthropic.
+    for words in (privacy, js, Path(doctor.__file__).read_text()):
+        for claim in ("stay on that computer", "own computer, and stays there", "stay on its owner's computer",
+                      "photos stay on your own computer"):
+            assert claim not in words
+    assert "home network, not by Anthropic" in js
     assert 'id="snapWho"' in (Path(server.WEB_DIR) / "index.html").read_text()
     # Less leaves the house, nothing more is visible: no one is asked to agree again.
     assert server.TERMS_VERSION == 7 and server.DATA_NOTICE_VERSION == 4
@@ -268,7 +296,18 @@ def test_about_and_the_pages_say_photos_stay_home(ctx):
 
 def test_hosted_about_never_says_local(ctx):
     ctx, login = site(ctx, hosted=True)
-    assert login("sam", "sam password").get("/about").json()["local_ai"] is False
+    about = login("sam", "sam password").get("/about").json()
+    assert about["local_ai"] is False and about["home"] is False  # privacy.html's local AI sentence stays hidden
+
+
+def test_the_tray_s_background_doctor_contact_is_written_down():
+    # No photo is ever read on its own, but the tray's doctor run (at start, every 10 minutes) asks the local AI
+    # for its models: SPEC §8.8, local_ai's docstring and the tray's own say so.
+    tray = (PROJECT_DIR / "tray" / "nextbox_tray.py").read_text()
+    spec = (PROJECT_DIR / "SPEC.md").read_text()
+    section = spec[spec.index("8. **A local AI instead**"):spec.index("`nextbox snap try PHOTO")]
+    for words in (local_ai.__doc__, tray.split('"""')[1], section):
+        assert "GET /api/tags" in words and "every 10 minutes" in words and "no photo" in words
 
 
 # ------------------------------------------------------------------ nextbox snap try
@@ -288,6 +327,15 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     seen: list = []
     monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen))
     before = {t: rows(tmp_path, t) for t in ("tasks", "scans", "journal", "wins", "events", "tickets")}
+    # Every CLI command's own start (mike's starter tags, the secret.key) first, so only reading a photo is compared.
+    assert cli.main(["snap", "try", str(tmp_path / "no-such-photo.jpg")]) == 1 and seen == []
+    capsys.readouterr()
+    everything = dump(tmp_path)
+
+    def files():  # every file in the data folder, and what it holds (the database is checked table by table)
+        return {str(f.relative_to(tmp_path)): f.read_bytes() for f in sorted(tmp_path.rglob("*"))
+                if f.is_file() and not f.name.startswith("nextbox.db")}
+    on_disk = files()
     assert cli.main(["snap", "try", str(picture), "--marks", "simple"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith(f"Read by the local AI ({MODEL} at http://127.0.0.1:11434) in ")
@@ -301,6 +349,8 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     # Nothing changed or kept: no tasks, read-backs, journal pages, wins, tickets or events.
     after = {t: rows(tmp_path, t) for t in before}
     assert after == before and all(after[t] == [] for t in ("tasks", "scans", "journal", "events"))
+    assert dump(tmp_path) == everything  # every table, not only those six
+    assert files() == on_disk  # and no file was written or changed
     assert json.loads(seen[0].content)["messages"][0]["content"] == build_prompt(effective(None), [])
 
 
@@ -361,7 +411,7 @@ def test_doctor_says_which_ai_snap_uses_and_whether_the_local_one_answers(tmp_pa
     seen: list = []
     [(mark, text, fix)] = lines(s, ollama(seen))
     assert mark == doctor.OK and text == (f"Snap reads photos with the local AI at http://127.0.0.1:11434 ({MODEL}): "
-                                          "photos stay on your own computer")
+                                          "photos are read on your home network, never sent to Anthropic")
     assert [r.url.path for r in seen] == ["/api/tags"]  # only the list of models: no photo, no prompt
     [(mark, text, fix)] = lines(local_settings(tmp_path, local_vision_model="llava"), ollama([], tags=("llava:latest",)))
     assert mark == doctor.OK
@@ -408,4 +458,4 @@ def test_the_spec_and_readme_describe_it():
         assert words in section, words
     assert "`coach.py` is unchanged" in spec.split("## 27.")[1].split("\n## ")[0]
     readme = (PROJECT_DIR / "README.md").read_text()
-    assert "## Snap with a local AI (photos stay home)" in readme and "nextbox snap try" in readme
+    assert "## Snap with a local AI (photos read at home)" in readme and "nextbox snap try" in readme

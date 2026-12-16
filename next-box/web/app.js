@@ -1650,7 +1650,7 @@ const noKeyText = () => (me?.role !== "superadmin" ? "Ask your Next Box owner to
 // Snap reads photos with Claude, or with a local AI on the owner's computer (NEXTBOX_AI=local: me.scan_ai).
 // Without an AI key (or a local AI that's set up), say so here instead of offering a photo that can't be read.
 const SNAP_WHO_CLOUD = "Your photo is read by Claude (Anthropic).";
-const SNAP_WHO_LOCAL = "Your photo is read by a local AI on your Next Box owner's own computer, and stays there.";
+const SNAP_WHO_LOCAL = "Your photo is read by a local AI on your Next Box owner's home network, not by Anthropic.";
 function applySnapReady() {
   const ready = me?.scan_ready !== false, local = me?.scan_ai === "local";
   $("#snapCam").disabled = $("#snapLib").disabled = !ready;

@@ -452,9 +452,10 @@ Closing the loop:
   7/30/90/365 days. Each page says when it was snapped or written, with the date when that was another
   day (a label snapped the next morning).
 
-## Snap with a local AI (photos stay home)
+## Snap with a local AI (photos read at home)
 Snap normally sends the photo to Anthropic's AI (Claude) to read the marks and the handwriting. If this PC has a
-good graphics card, a local AI can read them instead, so journal photos never leave the house. It only works
+good graphics card, a local AI can read them instead, so journal photos are read at home and never sent to
+Anthropic (a photo snapped away from home still comes to Next Box through its secure address). It only works
 on a Next Box at home (not a hosted one). The AI helpers (Break it down, Look back on my week) still use
 Anthropic either way.
 

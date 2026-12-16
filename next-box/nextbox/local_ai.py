@@ -1,4 +1,4 @@
-"""Snap's read-back with a local AI (Ollama) on the owner's own computer, so photos never leave the house.
+"""Snap's read-back with a local AI (Ollama) at home, so photos are read on the home network, never by Anthropic.
 
 `NEXTBOX_AI=local` (SPEC §8) swaps `scan.claude_vision` for `local_vision`: the same VisionFn, the same prompt
 (`scan.build_prompt`, never a copy of it), the same reply format (`scan.reply_format`, sent to Ollama's
@@ -10,7 +10,8 @@ refused. The address (`NEXTBOX_LOCAL_AI_URL`) must be http(s) to this computer (
 network address (10.x, 172.16-31.x, 192.168.x, fc00::/7); anything else is refused before a photo is sent.
 
 Only when someone taps Read back (or the owner runs `nextbox snap try`): never automatic. Neither what was sent
-nor what came back is logged or kept here.
+nor what came back is logged or kept here. The one other contact is `nextbox doctor` asking which models it has
+(GET /api/tags, `list_models`: no photo, no model loaded), which the tray runs at start and every 10 minutes.
 """
 from __future__ import annotations
 
@@ -37,6 +38,8 @@ NO_MODEL = ("Snap is set to use a local AI but no model is named: set NEXTBOX_LO
             "then restart Next Box.")
 BAD_URL = ("NEXTBOX_LOCAL_AI_URL must be an http address on this computer or your home network "
            "(like http://127.0.0.1:11434).")
+NOT_FOUND = ("Next Box couldn't find {host} on your network (NEXTBOX_LOCAL_AI_URL): is that computer on, "
+             "and is the name right?")
 ASK_OWNER = "Snap can't read photos on this Next Box yet. Ask your Next Box owner."
 
 # Why reading one photo failed (scan.ReadBackFailed: kept in the scan and the event log, so never the reply).
@@ -85,7 +88,8 @@ def _parts(url: str) -> httpx.URL:
 def resolve(url: str) -> tuple[httpx.URL, str | None]:
     """The local AI's address, checked: http(s) to loopback or a private home-network address, by IP or by a name
     whose every address is one. Returns the address and, for a name, the address it was checked at (which the
-    request then connects to, never to a second lookup). A ValueError (BAD_URL) otherwise."""
+    request then connects to, never to a second lookup). A ValueError (BAD_URL, or NOT_FOUND when the name can't
+    be looked up) otherwise."""
     u = _parts(url)
     host = u.host
     if host.lower() == "localhost" or _home_ip(host):
@@ -94,7 +98,9 @@ def resolve(url: str) -> tuple[httpx.URL, str | None]:
         found = [info[4][0] for info in socket.getaddrinfo(host, u.port or 80, proto=socket.IPPROTO_TCP)]
     except (OSError, UnicodeError):
         found = []
-    if not found or not all(_home_ip(a) for a in found):
+    if not found:  # not (yet) known on this network, e.g. at boot before the router answers: not a wrong address
+        raise ValueError(NOT_FOUND.format(host=host[:80]))
+    if not all(_home_ip(a) for a in found):
         raise ValueError(BAD_URL)
     return u, found[0].split("%")[0]
 
@@ -114,14 +120,12 @@ def _request(url: str, path: str) -> tuple[str, dict, dict]:
 
 
 @functools.lru_cache(maxsize=8)
-def _checked_once(url: str) -> str | None:
+def _checked_once(url: str) -> str:
     """check_url for the "is Snap ready?" questions (every /auth/me), so a name isn't looked up each time.
-    Reading a photo always checks afresh."""
-    try:
-        check_url(url)
-    except ValueError as exc:
-        return str(exc)
-    return None
+    Only a good answer is kept: a failure is a ValueError, which lru_cache never keeps, so a name that didn't
+    resolve once (at boot, before the router is up) is looked up again next time. Reading a photo always checks
+    afresh."""
+    return check_url(url)
 
 
 def setup_problem(settings) -> str | None:
@@ -137,7 +141,11 @@ def setup_problem(settings) -> str | None:
         return HOSTED_REFUSED
     if not (settings.local_vision_model or "").strip():
         return NO_MODEL
-    return _checked_once((settings.local_ai_url or DEFAULT_URL).strip())
+    try:
+        _checked_once((settings.local_ai_url or DEFAULT_URL).strip())
+    except ValueError as exc:
+        return str(exc)
+    return None
 
 
 def _inline(schema: dict) -> dict:
