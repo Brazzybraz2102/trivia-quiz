@@ -1,0 +1,37 @@
+# Pill dispenser settings: one [[tube]] block per tube (1–6 tubes).
+# After editing, run:  python3 -m sizing.build
+#
+# Styles:
+#   round   – round tablets, flat or domed.         length = width = diameter
+#   oblong  – ovals, caplets, hard capsules.        length = long side, width = short side
+#   softgel – soft gels, squishy or slippery pills. length = long side, width = short side
+#   odd     – hearts, triangles, other shapes about as wide as long.
+#             length = longest size, width = shortest size
+#   mini    – any pill under 5 mm.                  length = width = diameter
+#
+# All sizes in millimetres. Measure 3 pills and use the largest numbers.
+# These example values are a common 10 x 10 x 4 mm tablet – replace with yours.
+
+[[tube]]
+style = "round"
+length = 10.0
+width = 10.0
+thickness = 4.0
+
+[[tube]]
+style = "round"
+length = 10.0
+width = 10.0
+thickness = 4.0
+
+[[tube]]
+style = "round"
+length = 10.0
+width = 10.0
+thickness = 4.0
+
+[[tube]]
+style = "round"
+length = 10.0
+width = 10.0
+thickness = 4.0
