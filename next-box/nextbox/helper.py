@@ -104,3 +104,151 @@ def test_label(settings: Settings, address: str, model: str, yes_print_it: bool 
     if not sent:
         return _say(PREVIEW)
     return _say(f"Sent one test label to {cfg.address}. If no label came out, check the roll and the printer's lights.")
+
+
+# --- Print Helper v2: `nextbox helper run` (the home PC asks the hosted Next Box for confirmed labels) ---------
+RUN_HOSTED = ("Print Helper runs on the home computer. This Next Box is hosted, so it has no printer to run it "
+              "for; run the helper on the computer next to the label printer.")
+BAD_SERVER = ("The Next Box address must start with https:// (or http://127.0.0.1 for a Next Box on this computer). "
+              "Check the address and run this again.")
+NO_TOKEN = ("Print Helper needs its token. Put it in the NEXTBOX_HELPER_TOKEN environment variable, or in a file "
+            "given with --token-file. Get a token from Settings, Pair a home printer helper.")
+TOKEN_OPEN = ("The token file can be read by other people on this computer. Make it private (chmod 600 on Linux), "
+              "then run this again.")
+TOKEN_MISSING = "The token file couldn't be read. Check the path given with --token-file and run this again."
+REFUSED = ("The Next Box server didn't accept this helper's token. It may have been revoked: pair a new one in "
+           "Settings, then run this again.")
+UNREACHABLE = "Couldn't reach the Next Box server just now. Check your internet connection; the helper will keep trying each time it's started."
+PREVIEW_HELPER = ("Print Helper is set to preview only (NEXTBOX_DRY_RUN), so nothing would print. Turn that off and run "
+                  "this again.")
+POLL_SECONDS = 5.0
+SIZE_NOTE = "This label is a different width from the printer set here. Check --model matches the label printer."
+FAIL_TEXT = {
+    "no_printer": "The printer didn't answer. Check it's switched on and on this network.",
+    "label_size": SIZE_NOTE,
+    "print_error": "The printer didn't take the label. Check it's switched on and has a roll loaded.",
+}
+
+
+def _server_url(url: str) -> str | None:
+    """https anywhere, or plain http only to this computer (127.0.0.1). Anything else is refused."""
+    from urllib.parse import urlparse
+    parts = urlparse(url.strip())
+    if parts.scheme == "https" and parts.hostname:
+        return url.strip().rstrip("/")
+    if parts.scheme == "http" and parts.hostname == "127.0.0.1":
+        return url.strip().rstrip("/")
+    return None
+
+
+def _token(token_file: str | None, environ) -> str | None:
+    """The token from NEXTBOX_HELPER_TOKEN, or from a file that only its owner can read. Never printed."""
+    import os
+    if token_file:
+        try:
+            mode = os.stat(token_file).st_mode
+            if mode & 0o077:
+                raise PermissionError
+            with open(token_file, encoding="utf-8") as fh:
+                value = fh.read().strip()
+        except PermissionError:
+            raise PermissionError(TOKEN_OPEN) from None
+        except OSError:
+            raise OSError(TOKEN_MISSING) from None
+        return value or None
+    return (environ.get("NEXTBOX_HELPER_TOKEN") or "").strip() or None
+
+
+def run(settings: Settings, server: str, address: str, model: str, token_file: str | None = None,
+        once: bool = False, environ=None, client=None, sleep=None, log=print) -> int:
+    """Claim, print, report, wait POLL_SECONDS, repeat. Stops on Ctrl-C, or after one pass with once.
+    No timer, no service, no retry storm: a label that doesn't print is reported failed once and the loop moves on."""
+    import base64
+    import io
+    import os
+    import time
+
+    import httpx
+    from PIL import Image
+
+    if settings.hosted:
+        return _say(RUN_HOSTED, ok=False)
+    base = _server_url(server or "")
+    if base is None:
+        return _say(BAD_SERVER, ok=False)
+    try:
+        token = _token(token_file, os.environ if environ is None else environ)
+    except PermissionError as exc:
+        return _say(str(exc), ok=False)
+    except OSError as exc:
+        return _say(str(exc), ok=False)
+    if not token:
+        return _say(NO_TOKEN, ok=False)
+    if settings.dry_run:
+        return _say(PREVIEW_HELPER, ok=False)
+    try:
+        cfg = _printer(model, address)
+    except printers.PrinterError as exc:
+        return _say(str(exc), ok=False)
+    sleep = sleep or time.sleep
+    headers = {"Authorization": f"Bearer {token}"}  # the token is only ever sent in this header, never printed
+    http = client or httpx.Client(timeout=20)
+    offline = False
+
+    def report(job_id: str, ok: bool, reason: str = "") -> None:
+        if ok:
+            http.post(f"{base}/helper/jobs/{job_id}/done", headers=headers)
+        else:
+            http.post(f"{base}/helper/jobs/{job_id}/failed", headers=headers, json={"reason": reason})
+
+    def handle(job: dict) -> None:
+        job_id = job["id"]
+        if not printer.is_reachable(cfg):
+            return report(job_id, False, "no_printer")
+        try:
+            images = [Image.open(io.BytesIO(base64.b64decode(p))).convert("L") for p in job["parts"]]
+        except Exception:  # a label the helper can't read: reported once, no traceback
+            return report(job_id, False, "print_error")
+        if any(img.width != cfg.width_px for img in images):
+            log(SIZE_NOTE)
+            return report(job_id, False, "label_size")
+        try:
+            for img in images:
+                printer.print_image(img, settings, dry_run=False, cfg=cfg)
+        except Exception:  # off, unplugged, out of reach: reported failed once; the loop moves on
+            log(FAIL_TEXT["print_error"])
+            return report(job_id, False, "print_error")
+        report(job_id, True)  # only after the printer took every part, so a report error never reads as a failure
+        log(f"Printed one label ({job.get('label_kind', 'label')}) at {cfg.address}.")
+
+    try:
+        while True:
+            try:
+                r = http.get(f"{base}/helper/jobs", params={"limit": 1}, headers=headers)
+            except httpx.HTTPError:
+                if not offline:
+                    log(UNREACHABLE)
+                offline = True
+                if once:
+                    return 1
+                sleep(POLL_SECONDS)
+                continue
+            offline = False
+            if r.status_code in (401, 403):
+                return _say(REFUSED, ok=False)
+            if r.status_code != 200:
+                return _say("The Next Box server didn't answer the helper as expected. Try again in a minute.", ok=False)
+            jobs_now = r.json().get("jobs", [])
+            for job in jobs_now:
+                try:
+                    handle(job)
+                except httpx.HTTPError:  # the answer didn't reach the server: say so, plainly, and carry on
+                    log("Couldn't tell the Next Box server about a label just now. It may show as stuck for a while.")
+            if once:
+                if not jobs_now:
+                    log("No labels are waiting.")
+                return 0
+            sleep(POLL_SECONDS)
+    except KeyboardInterrupt:
+        log("Print Helper stopped.")
+        return 0

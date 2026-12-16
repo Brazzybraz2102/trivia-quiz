@@ -51,6 +51,10 @@ TABLE_NOTES = {
     "blocks": "Who blocked whom (and the name the blocker saw, if any): no friend requests or notes from them.",
     "friend_notes": "Notes, doodles, photos and hearts between friends: private, so the words, pictures and "
                     "reactions are hidden here. Deleted 30 days after they arrive unless kept.",
+    "helper_tokens": "Print Helper tokens (one per home PC): only a SHA-256 hash of each token is stored, so the "
+                     "token itself is hidden here.",
+    "print_jobs": "Labels waiting for a home printer helper (hosted only): the label images are hidden here and "
+                  "cleared once a job is done or failed.",
 }
 # notes/photo/win: private journal pages. body/image/reaction: private notes between friends.
 MASKED_COLUMNS = {"hash", "salt", "token_hash", "notes", "photo", "win", "body", "image", "reaction"}
@@ -58,7 +62,7 @@ MASKED_COLUMNS = {"hash", "salt", "token_hash", "notes", "photo", "win", "body",
 # (`SELECT notes AS n`, `hash || ''`, `length(notes)`), so an alias can't get past the masking.
 UNREADABLE = {("journal", "notes"), ("journal", "photo"), ("journal", "win"), ("users", "hash"), ("users", "salt"),
               ("sessions", "token_hash"), ("friend_notes", "body"), ("friend_notes", "image"),
-              ("friend_notes", "reaction")}
+              ("friend_notes", "reaction"), ("helper_tokens", "token_hash")}
 
 
 def _authorizer(action, table, column, _db, _source):

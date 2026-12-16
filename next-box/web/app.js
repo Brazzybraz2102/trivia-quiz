@@ -256,7 +256,7 @@ async function boot() {
   $("#announce").textContent = me.announcement || "";
   $("#paused").hidden = !me.printing_paused;
   showAccountNotes();
-  $$("[data-min]").forEach((el) => el.hidden = RANK[me.role] < RANK[el.dataset.min]);
+  $$("[data-min]").forEach((el) => el.hidden = RANK[me.role] < RANK[el.dataset.min] || ("hostedOnly" in el.dataset && !hosted()));
   // Superadmins manage people in the Users tab; household admins keep the simple list here.
   for (const id of ["#peopleCard", "#addCard"]) $(id).hidden = me.role === "superadmin";
   $$("#nuRole option[data-min]").forEach((o) => o.disabled = RANK[me.role] < RANK[o.dataset.min]);
@@ -1353,11 +1353,13 @@ function revealResult(box) {
 }
 function resultHeading(r) {
   const all = [r, ...(r.also || [])];
-  return all.some((t) => t.status === "failed") ? "Didn't print" : all.some((t) => t.status === "printed") ? "Printed" : "Preview ready";
+  return all.some((t) => t.status === "failed") ? "Didn't print" : all.some((t) => t.status === "printed") ? "Printed"
+    : all.some((t) => t.status === "queued") ? "Sent to your printer helper" : "Preview ready";
 }
 function ticketResult(t) {
   const n = t.manifest.length;
-  const what = t.status === "printed" ? "Printed" : t.status === "failed" ? "Didn't print" : "Preview";
+  const what = t.status === "printed" ? "Printed" : t.status === "failed" ? "Didn't print"
+    : t.status === "queued" ? "Sent to your printer helper" : "Preview";
   const size = n ? `${n} task${n === 1 ? "" : "s"}` : t.kind === "text" ? "note" : "no tasks";
   return `<p><b>${what}</b> #${esc(t.id)} · ${size}${t.printer ? ` · ${sw(t.printer.color)}${esc(t.printer.name)}` : ""}</p>
     ${t.note ? `<p class="${t.status === "failed" ? "err" : "muted"}">${esc(t.note)}</p>` : ""}
@@ -1432,7 +1434,7 @@ async function printAct(b) {
   if (!dry_run && !confirm("Send this to the printer?")) return;
   const done = busy(b, dry_run);
   try {
-    showPrint(await api(routes[act][0], { method: "POST", json: routes[act][1] }));
+    showPrint(await api(routes[act][0], { method: "POST", json: { ...routes[act][1], confirm: !dry_run } }));
     if (act === "todo") loadPrintTab();  // the new task can be picked under One task now
     if (act === "today") loadRoutine();
   }
@@ -1694,7 +1696,7 @@ function againRoute(r) {
 }
 function histCard(r) {
   const title = r.title.length > 50 ? r.title.slice(0, 49) + "…" : r.title;
-  const state = r.failed ? " · didn't print" : r.dry_run ? " · preview" : "";
+  const state = r.failed ? " · didn't print" : r.queued ? " · waiting for your printer" : r.dry_run ? " · preview" : "";
   return `<div class="card" data-id="${esc(r.id)}">
     <div class="item"><b>${esc(title)}</b><span class="muted">#${esc(r.id)}</span></div>
     <div class="muted">${esc(ticketWhen(r.created_at))} · ${esc(KIND_NAMES[r.kind] || r.kind)}${r.by && r.by !== me?.username ? ` · ${esc(r.by)}` : ""}${state}</div>
@@ -1723,7 +1725,7 @@ $("#hist").addEventListener("click", async (e) => {
   if (!dry_run && !confirm("Send this to the printer?")) return;
   const done = busy(b, dry_run);
   try {
-    const t = await api(route[0], { method: "POST", json: { ...route[1], dry_run } });
+    const t = await api(route[0], { method: "POST", json: { ...route[1], dry_run, confirm: !dry_run } });
     await loadHistory();
     window.scrollTo({ top: 0, behavior: smooth() });
     $("#histMsg").className = t.status === "failed" ? "err" : "muted";
@@ -3048,7 +3050,7 @@ async function printFrom(path, body, button) {
   const done = busy(button, dry_run);
   const box = $("#listResult");
   try {
-    const r = await api(path, { method: "POST", json: { ...body, dry_run } });
+    const r = await api(path, { method: "POST", json: { ...body, dry_run, confirm: !dry_run } });
     const gone = (r.missing || []).length;
     box.innerHTML = `<h2 tabindex="-1">${resultHeading(r)}</h2>` +
       (gone ? `<p class="muted">${gone === 1 ? "1 task was" : `${gone} tasks were`} already removed, so ${gone === 1 ? "it isn't" : "they aren't"} on it.</p>` : "") +
@@ -4817,7 +4819,7 @@ async function loadSlugs() {
       if (!dry_run && !confirm("Send this to the printer?")) return;
       const box = $("#slugResult"), done = busy(b, dry_run);
       try {
-        const t = await api("/print/focus", { method: "POST", json: { task_id: id, dry_run } });
+        const t = await api("/print/focus", { method: "POST", json: { task_id: id, dry_run, confirm: !dry_run } });
         box.innerHTML = `<h2 tabindex="-1">${resultHeading(t)}</h2>` + ticketResult(t);
         revealResult(box);
       } catch (e) { showResultError(box, e.message); }
@@ -5444,7 +5446,7 @@ async function printBreak(button) {
   const dry_run = $("#dry").checked;
   if (!dry_run && !confirm("Send this to the printer?")) return;
   await breakDo(button, dry_run ? "Making preview…" : "Printing…", async (b) => {
-    const body = { task_id: b.task.id, dry_run };
+    const body = { task_id: b.task.id, dry_run, confirm: !dry_run };
     if (!b.task.local) body.steps = keptSteps();  // on the card only: never sent to the linked app
     const r = await api("/print/focus", { method: "POST", json: body });
     if (brk === b) drawBreak("printed", r);
@@ -7831,6 +7833,27 @@ function keysOpen() {
 $("#keysShow").onclick = keysOpen;
 $("#keysClose").onclick = () => $("#keysDialog").close();
 closeOnBackdrop($("#keysDialog"));
+// Print Helper (hosted only, admins): pair a home PC's helper once (the token is shown once); revoke them all.
+$("#helperPair").onclick = async () => {
+  const out = $("#helperOut");
+  out.innerHTML = "";
+  try {
+    const r = await api("/helper/pair", { method: "POST" });
+    out.innerHTML = `<p><b>Keep this secret. It's shown once.</b></p>
+      <div class="row"><input type="text" readonly id="helperToken" value="${esc(r.token)}" aria-label="Helper token" style="flex:1;min-width:0">
+      <button class="plain" id="helperCopy" type="button">Copy</button></div>`;
+    $("#helperCopy").onclick = async () => {
+      try { await navigator.clipboard.writeText(r.token); $("#helperCopy").textContent = "Copied"; }
+      catch { $("#helperToken").select(); }
+    };
+  } catch (e) { out.innerHTML = `<p class="err">${esc(errText(e))}</p>`; }
+};
+$("#helperRevoke").onclick = async () => {
+  if (!confirm("Revoke the Print Helper? Its computer can't print labels until you pair a new one.")) return;
+  const out = $("#helperOut");
+  try { await api("/helper/revoke", { method: "POST" }); out.innerHTML = "<p class='muted'>The helper was revoked.</p>"; }
+  catch (e) { out.innerHTML = `<p class="err">${esc(errText(e))}</p>`; }
+};
 $("#jText").addEventListener("keydown", (e) => {  // Ctrl+Enter (⌘+Enter) saves a journal note, as it adds a Brain dump
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); $("#jSave").click(); }
 });

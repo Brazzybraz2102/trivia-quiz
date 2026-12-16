@@ -56,6 +56,10 @@ class Context:
     on_done: Callable[[str], None] | None = None  # a task was finished
     save_page: Callable[..., dict] | None = None  # keep a journal page (read-back)
     can_add_printer: bool = False     # an admin: the no-printer note says where to add one
+    # Print Helper (hosted only): set only when the person said yes to "Send this to the printer?" and this
+    # household has a helper paired. A real print then goes into the queue (queue(ticket_id, label_kind, parts))
+    # instead of nowhere; a preview never does (is_dry).
+    queue: Callable[..., str] | None = None
     _tasks: TaskProvider | None = field(default=None, repr=False)
 
     @property
@@ -170,6 +174,7 @@ NO_NETWORK_HOSTED = ("This Next Box runs online, so it can't see your home netwo
                      "which labels it has.")
 NO_PRINTER_HERE_HOSTED = ("This Next Box runs online, so it has no printer of its own: everyone prints from their "
                           "own device (Print on paper, or Save label image).")
+QUEUED_NOTE = "Sent to your home printer helper. It prints when the helper is running on the computer next to the printer."
 AUTO_PRINT_HOSTED = "This Next Box runs online, so there's no printer for Home Assistant's automatic print to go to."
 
 
@@ -257,6 +262,9 @@ def _finish(ctx: Context, *, reason: str, kind: str, title: str, draw: Callable[
     be read back. If the printer doesn't answer, the result says so (status "failed") with the
     preview, so Print on paper still works. It's never retried automatically."""
     cfg, note, dry, no_printer = _printer_for(ctx, reason, dry_run, color)
+    queued = ctx.queue is not None and not ctx.is_dry(dry_run)  # a confirmed real print with a helper paired
+    if queued:
+        dry, note = True, QUEUED_NOTE  # nothing comes out here: the helper prints it later
     red = cfg.ink == "black_red"
     with reading_font(bool(ctx.prefs.get("reading_mode"))):  # Easy-to-read text: the same font on the label
         drawn = draw(red)
@@ -289,7 +297,12 @@ def _finish(ctx: Context, *, reason: str, kind: str, title: str, draw: Callable[
         record["text"] = text
     # Stickers keep their separate images (even just one), so Print on paper can lay them out real size.
     keep = drawn if isinstance(drawn, list) else None
+    if queued:
+        record["queued"] = True
     ctx.store.save_printed(record, png=img, parts=keep)
+    if queued:
+        ctx.queue(ticket_id=label_id, label_kind=kind, parts=parts)
+        return {"status": "queued", **record}
     sent_parts = 0
     try:
         for part in parts:

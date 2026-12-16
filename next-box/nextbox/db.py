@@ -287,6 +287,37 @@ friend_notes = Table(
     Index("ix_friend_notes_sender", "sender", "created"),
 )
 
+# Print Helper (nextbox/print_queue.py): a home PC's helper token for one household. Only the SHA-256 hash of the
+# token is stored (shown once, at pairing); the token itself is never kept, logged or put in events.
+helper_tokens = Table(
+    "helper_tokens", metadata,
+    Column("token_hash", String(64), primary_key=True),
+    Column("household_id", String(32), nullable=False, index=True),
+    Column("label", String(40), nullable=False, default="Print Helper"),
+    Column("created", BigInteger, nullable=False),
+    Column("last_used", BigInteger, nullable=True),
+    Column("revoked", BigInteger, nullable=True),        # when it was revoked (None while it works)
+)
+
+# The print queue (hosted only): a label a person confirmed, waiting for their household's helper to print it.
+# `parts` is one zip of the finalized PNGs (the same format tickets use); it is cleared once the job is done
+# or failed, so the queue keeps no label images after printing.
+print_jobs = Table(
+    "print_jobs", metadata,
+    Column("id", String(32), primary_key=True),          # uuid4 hex
+    Column("household_id", String(32), nullable=False, index=True),
+    Column("ticket_id", String(16), nullable=True),      # the ticket this label is (its record is updated on the result)
+    Column("label_kind", String(16), nullable=False),     # task | today | list | text | stickers | strips | focus
+    Column("status", String(12), nullable=False, index=True),  # waiting | printing | done | failed
+    Column("created", BigInteger, nullable=False),
+    Column("claimed", BigInteger, nullable=True),
+    Column("done", BigInteger, nullable=True),
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("reason", String(32), nullable=True),          # a short reason code when failed, never text
+    Column("parts", LargeBinary, nullable=True),
+    Index("ix_print_jobs_household_status", "household_id", "status"),
+)
+
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()
 

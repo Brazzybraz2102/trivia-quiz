@@ -1542,6 +1542,12 @@
         <div class="row"><button class="go" id="npGo">Add printer</button><button class="plain" id="npCancel" hidden>Cancel</button><span class="err" id="npMsg" role="alert"></span></div>
       </details>
     </div>
+    <div class="card" id="helperCard" data-min="admin" data-hosted-only hidden><h2>Print Helper</h2>
+      <p class="muted">Labels you confirm on this online Next Box go to a helper on the computer next to your label printer. The helper runs only when someone starts it there.</p>
+      <div class="row"><button class="go" id="helperPair" type="button">Pair a home printer helper</button>
+        <button class="plain" id="helperRevoke" type="button">Revoke helper</button></div>
+      <div id="helperOut" aria-live="polite"></div>
+    </div>
     <div class="card"><h2>Invite people</h2>
       <p class="muted">Make a one-time code. They open Next Box, tap "Have an invite code?", and pick their own username and password.</p>
       <div class="field"><label for="ivNote">Who it's for (just for you)</label><input type="text" id="ivNote" maxlength="80" placeholder="Sam from work"></div>

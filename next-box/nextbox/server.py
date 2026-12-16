@@ -47,6 +47,7 @@ from .journal import Journal, Slides, Wins, journal_zip, note_lines, slugs as fi
 from .mylist import (TAG_COLORS, LocalTasks, StepChanged, TagExists, Tags, _iso_day, is_local, parse_dump,
                      preview_dump, split_dump)
 from .printer import COLORS, DRIVERS
+from .print_queue import PrintQueue
 from .printers import REASONS, PrinterError, Printers
 from .printers import validate as validate_printer
 from .providers import ProviderError, display_name, oauth
@@ -129,17 +130,20 @@ class FeedbackResponse(BaseModel):
 class TodayBody(BaseModel):
     source: str = "manual"  # "auto" only from Home Assistant
     dry_run: bool = False
+    confirm: bool = False  # the app sends true only after "Send this to the printer?" was answered yes
 
 
 class ListBody(BaseModel):
     query: str = Field(max_length=200)
     title: str | None = Field(default=None, max_length=80)
     dry_run: bool = False
+    confirm: bool = False
 
 
 class TaskBody(BaseModel):
     task_id: str = Field(max_length=200)
     dry_run: bool = False
+    confirm: bool = False
 
 
 class TextBody(BaseModel):
@@ -147,6 +151,7 @@ class TextBody(BaseModel):
     title: str = Field(default="NOTE", max_length=80)
     todo: bool = False  # also create a Todoist task
     dry_run: bool = False
+    confirm: bool = False
 
 
 class ConfirmBody(BaseModel):
@@ -235,6 +240,7 @@ class PickBody(BaseModel):
     task_ids: list[str] | None = None
     query: str | None = Field(default=None, max_length=200)
     dry_run: bool | None = None
+    confirm: bool = False
 
 
 class JournalBody(BaseModel):
@@ -249,6 +255,7 @@ class LinesBody(BaseModel):
 class FocusBody(BaseModel):
     task_id: str | None = Field(default=None, max_length=200)
     dry_run: bool | None = None
+    confirm: bool = False
     # A linked app's task: tiny steps to print on the card only (never written to the app or kept).
     steps: list[str] | None = Field(default=None, max_length=12)
 
@@ -290,6 +297,10 @@ class ReactBody(BaseModel):
 
 class KeepBody(BaseModel):
     keep: bool = True
+
+
+class HelperFailBody(BaseModel):
+    reason: str = Field(max_length=32)  # a code: no_printer | label_size | print_error
 
 
 class NotePrintBody(BaseModel):
@@ -447,6 +458,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
     vault = Vault(data_dir)
     feedback_store = Feedback(data_dir)
     registry = ctx.printers or Printers(data_dir, ctx.settings)
+    print_queue = PrintQueue(data_dir)  # Print Helper v2: hosted only (every route below answers 403 when not hosted)
     build = _build_id()
     _migrate_feedback(events, feedback_store, accounts)
     upkeep.run_startup_fixes(accounts.db, ctx.store)
@@ -571,7 +583,17 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         Nobody on a hosted Next Box (jobs.PRINT_AWAY_HOSTED)."""
         return jobs.prints_here(household, registry.all(household), ctx.settings.hosted)
 
-    def rctx(caller: Caller) -> Context:
+    def helper_queue(caller: Caller):
+        """The queue hook for one real print the person confirmed: only on a hosted Next Box whose household has a
+        helper paired. Anything else (home, no helper, no confirm) prints or previews exactly as before."""
+        if not ctx.settings.hosted:
+            return None
+        household = household_of(caller)
+        if not print_queue.paired(household):
+            return None
+        return lambda **kw: print_queue.add(household, **kw)
+
+    def rctx(caller: Caller, confirm: bool = False) -> Context:
         s = server_settings.get()
         name = acting_as(caller)
         prefs = caller.prefs
@@ -582,6 +604,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         else:
             factory = lambda: connections.provider_for(name)  # noqa: E731
         return dataclasses.replace(ctx, user=name, household=household_of(caller), prefs=prefs, printers=registry,
+                                   queue=helper_queue(caller) if confirm else None,
                                    can_add_printer=rank(caller.role) >= rank("admin"),
                                    printing_paused=s["printing_paused"],
                                    auto_print_enabled=s["auto_print_enabled"],
@@ -1201,23 +1224,69 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         c = rctx(caller)
         return run(caller, "tasks", lambda q: c.tasks.filter_tasks(q), query)
 
+    # ----------------------------------------------------------- Print Helper (hosted only)
+    # The helper on a home PC signs in with its own token (Authorization: Bearer), never a user session. It only
+    # ever sees its household's jobs. Nothing here prints: the helper prints on its own computer.
+    def helper_caller(request: Request) -> str:
+        if not ctx.settings.hosted:
+            raise HTTPException(403, "the Print Helper queue runs only on a hosted Next Box")
+        household = print_queue.household_for(_bearer(request))
+        if household is None:
+            raise HTTPException(401, "the helper token is wrong or was revoked")
+        return household
+
+    @app.post("/helper/pair")
+    def helper_pair(caller: Caller = Depends(admin_only)):
+        """A new helper token for your household, shown once. Only its hash is kept."""
+        if not ctx.settings.hosted:
+            raise HTTPException(403, "the Print Helper queue runs only on a hosted Next Box")
+        token = print_queue.pair(caller.household)
+        audit(caller, "helper_pair")
+        return {"token": token, "note": "Keep this secret. It's shown once."}
+
+    @app.post("/helper/revoke")
+    def helper_revoke(caller: Caller = Depends(admin_only)):
+        """Revoke every helper token of your household (and fail its waiting labels)."""
+        if not ctx.settings.hosted:
+            raise HTTPException(403, "the Print Helper queue runs only on a hosted Next Box")
+        count = print_queue.revoke(caller.household)
+        audit(caller, "helper_revoke", revoked=count)
+        return {"ok": True, "revoked": count}
+
+    @app.get("/helper/jobs")
+    def helper_claim(limit: int = Query(1, ge=1, le=5), household: str = Depends(helper_caller)):
+        """Claim waiting labels (one at a time) for this household's helper."""
+        return {"jobs": print_queue.claim(household, limit)}
+
+    @app.post("/helper/jobs/{job_id}/done")
+    def helper_done(job_id: str, household: str = Depends(helper_caller)):
+        if not print_queue.done(household, job_id):
+            raise HTTPException(404, "no such job is being printed for this helper")
+        return {"ok": True}
+
+    @app.post("/helper/jobs/{job_id}/failed")
+    def helper_failed(job_id: str, body: HelperFailBody, household: str = Depends(helper_caller)):
+        if not print_queue.failed(household, job_id, body.reason):
+            raise HTTPException(404, "no such job is being printed for this helper")
+        return {"ok": True}
+
     @app.post("/print/today")
     def p_today(body: TodayBody, caller: Caller = Depends(auth)):
         if body.source not in {"manual", "auto"}:
             raise HTTPException(400, "source must be manual or auto")
         if body.source == "auto" and ctx.settings.hosted:  # Home Assistant's walk-in print: nothing here to print to
             raise HTTPException(403, jobs.AUTO_PRINT_HOSTED)
-        return run(caller, f"print_today_{body.source}", jobs.print_today, rctx(caller),
+        return run(caller, f"print_today_{body.source}", jobs.print_today, rctx(caller, body.confirm),
                    source=body.source, dry_run=body.dry_run)
 
     @app.post("/print/list")
     def p_list(body: ListBody, caller: Caller = Depends(auth)):
-        return run(caller, "print_list", jobs.print_filter, rctx(caller), body.query, body.title,
+        return run(caller, "print_list", jobs.print_filter, rctx(caller, body.confirm), body.query, body.title,
                    dry_run=body.dry_run)
 
     @app.post("/print/task")
     def p_task(body: TaskBody, caller: Caller = Depends(auth)):
-        return run(caller, "print_task", jobs.print_task, rctx(caller), body.task_id,
+        return run(caller, "print_task", jobs.print_task, rctx(caller, body.confirm), body.task_id,
                    dry_run=body.dry_run)
 
     @app.post("/print/text")
@@ -1225,9 +1294,9 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         if not body.text.strip():
             raise HTTPException(400, "text is empty")
         if body.todo:
-            return run(caller, "add_and_print", jobs.add_and_print, rctx(caller), body.text,
+            return run(caller, "add_and_print", jobs.add_and_print, rctx(caller, body.confirm), body.text,
                        dry_run=body.dry_run)
-        return run(caller, "print_text", jobs.print_text, rctx(caller), body.text, body.title,
+        return run(caller, "print_text", jobs.print_text, rctx(caller, body.confirm), body.text, body.title,
                    dry_run=body.dry_run)
 
     # ----------------------------------------------------------- My list
@@ -1754,12 +1823,12 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
 
     @app.post("/print/stickers")
     def p_stickers(body: PickBody, caller: Caller = Depends(auth)):
-        return run(caller, "print_stickers", jobs.print_stickers, rctx(caller), body.task_ids, body.query,
+        return run(caller, "print_stickers", jobs.print_stickers, rctx(caller, body.confirm), body.task_ids, body.query,
                    dry_run=body.dry_run)
 
     @app.post("/print/strips")
     def p_strips(body: PickBody, caller: Caller = Depends(auth)):
-        return run(caller, "print_strips", jobs.print_strips, rctx(caller), body.task_ids, body.query,
+        return run(caller, "print_strips", jobs.print_strips, rctx(caller, body.confirm), body.task_ids, body.query,
                    dry_run=body.dry_run)
 
     @app.post("/print/focus")
@@ -1767,7 +1836,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         steps = body.steps
         if steps is not None and (not body.task_id or is_local(body.task_id)):
             steps = None  # My list prints its own saved steps
-        return run(caller, "print_focus", jobs.print_focus, rctx(caller), body.task_id, dry_run=body.dry_run,
+        return run(caller, "print_focus", jobs.print_focus, rctx(caller, body.confirm), body.task_id, dry_run=body.dry_run,
                    steps=steps)
 
     @app.get("/printed")
@@ -3342,6 +3411,7 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         except AuthError as exc:
             raise HTTPException(409, str(exc)) from exc
         registry.delete_for_household(hid)
+        print_queue.delete_for_household(hid)  # queued labels and helper tokens go with the household
         friendship.sweep(accounts.db)  # friends' rows that name someone who has gone
         audit(caller, "delete_household", household_id=hid)
         return {"ok": True}

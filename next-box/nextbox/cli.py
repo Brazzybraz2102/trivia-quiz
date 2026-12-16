@@ -384,6 +384,12 @@ def main(argv: list[str] | None = None) -> int:
     ht.add_argument("--address", required=True, help="the printer's address, e.g. 192.168.1.50")
     ht.add_argument("--model", required=True, help="the printer's model, e.g. QL-1110NWB (or the driver brother_ql)")
     ht.add_argument("--yes-print-it", action="store_true", help="skip the typed 'print it' question")
+    hr = hps.add_parser("run", help="Print Helper: print the labels people confirm on your hosted Next Box")
+    hr.add_argument("--server", required=True, help="your Next Box address, e.g. https://nextbox.example.com")
+    hr.add_argument("--address", required=True, help="this computer's label printer address, e.g. 192.168.1.50")
+    hr.add_argument("--model", required=True, help="the label printer's model, e.g. QL-1110NWB (or brother_ql)")
+    hr.add_argument("--token-file", help="a file holding the helper token (or set NEXTBOX_HELPER_TOKEN)")
+    hr.add_argument("--once", action="store_true", help="check for labels once, then stop")
     dr = sub.add_parser("doctor", help="check the setup step by step and say what to fix")
     dr.add_argument("--json", action="store_true", dest="doctor_json",
                     help="the same checks as one JSON object (for the top-bar status icon)")
@@ -489,6 +495,9 @@ def main(argv: list[str] | None = None) -> int:
         from . import helper
         if args.helper_cmd == "find":
             return helper.find(settings)
+        if args.helper_cmd == "run":
+            return helper.run(settings, args.server, args.address, args.model, token_file=args.token_file,
+                              once=args.once)
         return helper.test_label(settings, args.address, args.model, yes_print_it=args.yes_print_it,
                                  dry_run=bool(args.dry_run))
     if args.cmd == "doctor":
