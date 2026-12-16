@@ -41,7 +41,7 @@ module body() {
             rotate([0, 90, 0]) cylinder(d = 3.3, h = 10, center = true);
         // funnel screw holes
         for (a = [0, 120, 240]) translate([0, -POCKET_R, 0]) rotate(a) translate([DROP_HOLE_R + 5, 0, FLOOR_BOTTOM - 1])
-            cylinder(d = 2.5, h = 8);
+            cylinder(d = 2.2, h = 8);   // M2.5 self-tapping
         // window in the back wall for servo and button wires
         translate([-15, MODULE_D / 2 - 5, FLOOR_BOTTOM - 20]) cube([30, 6, 14]);
     }
