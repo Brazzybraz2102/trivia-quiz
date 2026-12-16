@@ -1227,13 +1227,15 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
     # ----------------------------------------------------------- Print Helper (hosted only)
     # The helper on a home PC signs in with its own token (Authorization: Bearer), never a user session. It only
     # ever sees its household's jobs. Nothing here prints: the helper prints on its own computer.
-    def helper_caller(request: Request) -> str:
+    def helper_caller(request: Request) -> tuple[str, str]:
+        """(household, owner) of the helper token. The owner is what its claims are recorded against."""
         if not ctx.settings.hosted:
             raise HTTPException(403, "the Print Helper queue runs only on a hosted Next Box")
-        household = print_queue.household_for(_bearer(request))
+        token = _bearer(request)
+        household = print_queue.household_for(token)
         if household is None:
             raise HTTPException(401, "the helper token is wrong or was revoked")
-        return household
+        return household, print_queue.owner_of(token)
 
     @app.post("/helper/pair")
     def helper_pair(caller: Caller = Depends(admin_only)):
@@ -1254,19 +1256,22 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         return {"ok": True, "revoked": count}
 
     @app.get("/helper/jobs")
-    def helper_claim(limit: int = Query(1, ge=1, le=5), household: str = Depends(helper_caller)):
+    def helper_claim(limit: int = Query(1, ge=1, le=5), who: tuple[str, str] = Depends(helper_caller)):
         """Claim waiting labels (one at a time) for this household's helper."""
-        return {"jobs": print_queue.claim(household, limit)}
+        household, owner = who
+        return {"jobs": print_queue.claim(household, owner, limit)}
 
     @app.post("/helper/jobs/{job_id}/done")
-    def helper_done(job_id: str, household: str = Depends(helper_caller)):
-        if not print_queue.done(household, job_id):
+    def helper_done(job_id: str, who: tuple[str, str] = Depends(helper_caller)):
+        household, owner = who
+        if not print_queue.done(household, owner, job_id):
             raise HTTPException(404, "no such job is being printed for this helper")
         return {"ok": True}
 
     @app.post("/helper/jobs/{job_id}/failed")
-    def helper_failed(job_id: str, body: HelperFailBody, household: str = Depends(helper_caller)):
-        if not print_queue.failed(household, job_id, body.reason):
+    def helper_failed(job_id: str, body: HelperFailBody, who: tuple[str, str] = Depends(helper_caller)):
+        household, owner = who
+        if not print_queue.failed(household, owner, job_id, body.reason):
             raise HTTPException(404, "no such job is being printed for this helper")
         return {"ok": True}
 

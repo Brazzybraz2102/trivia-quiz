@@ -515,7 +515,7 @@ Everything Next Box keeps is in one database (`nextbox/db.py`, SQLAlchemy Core):
 Tables (23): households, users, sessions, invites, tickets (record JSON + PNG), scans, auto_guard,
 events, server_settings, printers, feedback, feedback_identities, tasks (My list, §17), tags,
 journal (§25), wins (§25), task_slides (§25), friend_codes, friendships, blocks, friend_notes (§34),
-helper_tokens and print_jobs (Print Helper, hosted only: a home PC's token hash, and labels waiting to print).
+helper_tokens and print_jobs (Print Helper: created on every install, but only a hosted Next Box fills them: a home PC's token hash, and labels waiting to print).
 `nextbox db diagram` draws them.
 
 **Learning kit** (`nextbox/dbtools.py`, tutorial in `DATABASE.md`):

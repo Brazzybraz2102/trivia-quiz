@@ -12,6 +12,7 @@ sentence and exit code 1, never a traceback.
 """
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime
 
@@ -118,10 +119,16 @@ TOKEN_OPEN = ("The token file can be read by other people on this computer. Make
 TOKEN_MISSING = "The token file couldn't be read. Check the path given with --token-file and run this again."
 REFUSED = ("The Next Box server didn't accept this helper's token. It may have been revoked: pair a new one in "
            "Settings, then run this again.")
-UNREACHABLE = "Couldn't reach the Next Box server just now. Check your internet connection; the helper will keep trying each time it's started."
+UNREACHABLE = ("Couldn't reach the Next Box server just now. Check your internet connection. The helper keeps trying, "
+               "more slowly each time, until you stop it with Ctrl-C (or run it with --once to try one time).")
+DONE_LATER = ("Couldn't tell the Next Box server a label printed just now. The helper will tell it again, and won't "
+              "print that label twice.")
+TOKEN_FILE_WINDOWS = ("On Windows, --token-file can't be checked for who else can read it, so it's refused here. Put the "
+                      "token in the NEXTBOX_HELPER_TOKEN environment variable instead, then run this again.")
 PREVIEW_HELPER = ("Print Helper is set to preview only (NEXTBOX_DRY_RUN), so nothing would print. Turn that off and run "
                   "this again.")
 POLL_SECONDS = 5.0
+OFFLINE_MAX_SECONDS = 60.0  # while the server is unreachable the wait doubles from POLL_SECONDS up to this
 SIZE_NOTE = "This label is a different width from the printer set here. Check --model matches the label printer."
 FAIL_TEXT = {
     "no_printer": "The printer didn't answer. Check it's switched on and on this network.",
@@ -142,9 +149,11 @@ def _server_url(url: str) -> str | None:
 
 
 def _token(token_file: str | None, environ) -> str | None:
-    """The token from NEXTBOX_HELPER_TOKEN, or from a file that only its owner can read. Never printed."""
-    import os
+    """The token from NEXTBOX_HELPER_TOKEN, or from a file that only its owner can read. Never printed.
+    On Windows a file has no owner-only mode bits to check, so --token-file is refused and the variable is used."""
     if token_file:
+        if os.name == "nt":
+            raise PermissionError(TOKEN_FILE_WINDOWS)
         try:
             mode = os.stat(token_file).st_mode
             if mode & 0o077:
@@ -165,7 +174,6 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
     No timer, no service, no retry storm: a label that doesn't print is reported failed once and the loop moves on."""
     import base64
     import io
-    import os
     import time
 
     import httpx
@@ -194,6 +202,9 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
     headers = {"Authorization": f"Bearer {token}"}  # the token is only ever sent in this header, never printed
     http = client or httpx.Client(timeout=20)
     offline = False
+    wait = POLL_SECONDS
+    printed: set[str] = set()  # labels this run printed: never printed twice, even when the done report was late
+    owed: list[str] = []       # printed, but the server hasn't heard "done" yet (it still shows them as printing)
 
     def report(job_id: str, ok: bool, reason: str = "") -> None:
         if ok:
@@ -201,8 +212,26 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
         else:
             http.post(f"{base}/helper/jobs/{job_id}/failed", headers=headers, json={"reason": reason})
 
+    def tell_done(job_id: str) -> None:
+        """Report done. If the server can't be reached, the job stays owed and the next pass tells it again."""
+        try:
+            report(job_id, True)
+        except httpx.HTTPError:
+            owed.append(job_id)
+            log(DONE_LATER)
+
+    def retry_owed() -> None:
+        while owed:
+            try:
+                report(owed[0], True)
+            except httpx.HTTPError:
+                return
+            owed.pop(0)
+
     def handle(job: dict) -> None:
         job_id = job["id"]
+        if job_id in printed:  # a job this run already printed, reclaimed by the server: tell it, don't print again
+            return tell_done(job_id)
         if not printer.is_reachable(cfg):
             return report(job_id, False, "no_printer")
         try:
@@ -218,11 +247,13 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
         except Exception:  # off, unplugged, out of reach: reported failed once; the loop moves on
             log(FAIL_TEXT["print_error"])
             return report(job_id, False, "print_error")
-        report(job_id, True)  # only after the printer took every part, so a report error never reads as a failure
+        printed.add(job_id)  # recorded before the report, so a late report can never lead to a second print
         log(f"Printed one label ({job.get('label_kind', 'label')}) at {cfg.address}.")
+        tell_done(job_id)  # only after the printer took every part, so a report error never reads as a failure
 
     try:
         while True:
+            retry_owed()
             try:
                 r = http.get(f"{base}/helper/jobs", params={"limit": 1}, headers=headers)
             except httpx.HTTPError:
@@ -231,9 +262,11 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
                 offline = True
                 if once:
                     return 1
-                sleep(POLL_SECONDS)
+                sleep(wait)
+                wait = min(wait * 2, OFFLINE_MAX_SECONDS)
                 continue
             offline = False
+            wait = POLL_SECONDS
             if r.status_code in (401, 403):
                 return _say(REFUSED, ok=False)
             if r.status_code != 200:
@@ -245,9 +278,10 @@ def run(settings: Settings, server: str, address: str, model: str, token_file: s
                 except httpx.HTTPError:  # the answer didn't reach the server: say so, plainly, and carry on
                     log("Couldn't tell the Next Box server about a label just now. It may show as stuck for a while.")
             if once:
+                retry_owed()
                 if not jobs_now:
                     log("No labels are waiting.")
-                return 0
+                return 1 if owed else 0
             sleep(POLL_SECONDS)
     except KeyboardInterrupt:
         log("Print Helper stopped.")

@@ -218,8 +218,8 @@ def _job(q, household="home", kind="text"):
 
 def test_a_claim_is_atomic_only_one_of_two_claims_of_a_job_wins(queue):
     job_id = _job(queue)
-    assert queue._take(job_id) is True
-    assert queue._take(job_id) is False  # the second claim finds it already printing
+    assert queue._take(job_id, "home", "owner-a") is True
+    assert queue._take(job_id, "home", "owner-a") is False  # the second claim finds it already printing
 
 
 def test_concurrent_helpers_never_take_the_same_job(queue):
@@ -228,7 +228,7 @@ def test_concurrent_helpers_never_take_the_same_job(queue):
     lock = threading.Lock()
 
     def grab():
-        taken = queue.claim("home", 1)
+        taken = queue.claim("home", "owner-a", 1)
         with lock:
             got.extend(j["id"] for j in taken)
     threads = [threading.Thread(target=grab) for _ in range(6)]
@@ -241,11 +241,11 @@ def test_concurrent_helpers_never_take_the_same_job(queue):
 
 def test_a_stuck_printing_job_goes_back_to_waiting_on_the_next_claim(queue):
     job_id = _job(queue)
-    assert [j["id"] for j in queue.claim("home")] == [job_id]  # printing from now
+    assert [j["id"] for j in queue.claim("home", "owner-a")] == [job_id]  # printing from now
     queue.clock[0] += print_queue.STUCK_SECONDS - 1
-    assert queue.claim("home") == []                           # not stuck yet
+    assert queue.claim("home", "owner-a") == []                           # not stuck yet
     queue.clock[0] += 5
-    again = queue.claim("home")
+    again = queue.claim("home", "owner-a")
     assert [j["id"] for j in again] == [job_id]                # back to waiting, then claimed again
     row = rows_queue(queue, job_id)
     assert row["attempts"] == 2
@@ -261,12 +261,12 @@ def rows_queue(queue, job_id):
 
 def test_jobs_of_another_household_are_never_claimed(queue):
     _job(queue, household="home")
-    assert queue.claim("kims") == []
+    assert queue.claim("kims", "owner-a") == []
 
 
 def test_parts_round_trip_through_the_queue_as_png(queue):
     job_id = _job(queue)
-    job = queue.claim("home")[0]
+    job = queue.claim("home", "owner-a")[0]
     assert job["id"] == job_id
     png = base64.b64decode(job["parts"][0])
     assert Image.open(io.BytesIO(png)).size == (696, 40)
@@ -300,3 +300,26 @@ def test_the_queue_module_never_imports_a_printer(monkeypatch):
     assert "print_image" not in src and "_send_raster" not in src and "is_reachable" not in src
     assert "secrets.token_urlsafe" in src and "sha256" in src
     monkeypatch.setattr("nextbox.printer.print_image", lambda *a, **k: pytest.fail("the queue printed"))
+
+
+def test_only_the_helper_token_that_claimed_a_label_can_report_it(hosted):
+    """Two helpers of one household: the second can't finish or fail a label the first claimed."""
+    ctx, _a, client, people, _app = hosted
+    first = _pair(people)
+    second = _pair(people)
+    _print_text(people, confirm=True)
+    h = client()
+    job = h.get("/helper/jobs", headers=_bearer(first)).json()["jobs"][0]
+    assert h.post(f"/helper/jobs/{job['id']}/done", headers=_bearer(second)).status_code == 404
+    assert h.post(f"/helper/jobs/{job['id']}/failed", headers=_bearer(second),
+                  json={"reason": "print_error"}).status_code == 404
+    assert rows(ctx.settings.data_dir, "print_jobs")[0]["status"] == "printing"
+    assert h.post(f"/helper/jobs/{job['id']}/done", headers=_bearer(first)).status_code == 200
+    assert rows(ctx.settings.data_dir, "print_jobs")[0]["status"] == "done"
+
+
+def test_the_spec_says_the_helper_tables_exist_on_every_install_and_only_hosted_fills_them():
+    """create_all makes these tables on a home install too (db.database), so the SPEC must not say hosted-only."""
+    spec = (Path(__file__).resolve().parents[1] / "SPEC.md").read_text(encoding="utf-8")
+    line = next(ln for ln in spec.splitlines() if "helper_tokens and print_jobs" in ln)
+    assert "every install" in line and "only a hosted Next Box" in line

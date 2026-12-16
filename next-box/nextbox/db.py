@@ -299,9 +299,10 @@ helper_tokens = Table(
     Column("revoked", BigInteger, nullable=True),        # when it was revoked (None while it works)
 )
 
-# The print queue (hosted only): a label a person confirmed, waiting for their household's helper to print it.
-# `parts` is one zip of the finalized PNGs (the same format tickets use); it is cleared once the job is done
-# or failed, so the queue keeps no label images after printing.
+# The print queue: a label a person confirmed, waiting for their household's helper to print it. Only a hosted
+# Next Box fills it, but the table is created on every install (create_all). `parts` is one zip of the finalized
+# PNGs (the same format tickets use); it is cleared once the job is done or failed, so the queue keeps no label
+# images after printing.
 print_jobs = Table(
     "print_jobs", metadata,
     Column("id", String(32), primary_key=True),          # uuid4 hex
@@ -311,6 +312,7 @@ print_jobs = Table(
     Column("status", String(12), nullable=False, index=True),  # waiting | printing | done | failed
     Column("created", BigInteger, nullable=False),
     Column("claimed", BigInteger, nullable=True),
+    Column("claimed_by", String(64), nullable=True),      # the hash of the helper token that claimed it: only it may report
     Column("done", BigInteger, nullable=True),
     Column("attempts", Integer, nullable=False, default=0),
     Column("reason", String(32), nullable=True),          # a short reason code when failed, never text

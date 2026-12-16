@@ -57,7 +57,7 @@ TABLE_NOTES = {
                   "cleared once a job is done or failed.",
 }
 # notes/photo/win: private journal pages. body/image/reaction: private notes between friends.
-MASKED_COLUMNS = {"hash", "salt", "token_hash", "notes", "photo", "win", "body", "image", "reaction"}
+MASKED_COLUMNS = {"hash", "salt", "token_hash", "claimed_by", "notes", "photo", "win", "body", "image", "reaction"}
 # The same columns by table. On SQLite they read as NULL whatever the query calls them
 # (`SELECT notes AS n`, `hash || ''`, `length(notes)`), so an alias can't get past the masking.
 UNREADABLE = {("journal", "notes"), ("journal", "photo"), ("journal", "win"), ("users", "hash"), ("users", "salt"),

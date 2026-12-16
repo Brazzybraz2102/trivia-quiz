@@ -1,4 +1,6 @@
 """Print Helper v1: `nextbox helper find` and `nextbox helper test` (nextbox/helper.py). No network, no real print."""
+import os
+
 import pytest
 
 from nextbox import discover, helper, printer
@@ -329,3 +331,61 @@ def test_a_revoked_token_stops_the_helper_with_one_sentence(tmp_path, capsys):
                       client=_client(lambda req: httpx.Response(401, json={"detail": "revoked"})))
     err = capsys.readouterr().err
     assert code == 1 and "pair a new one" in err and "Traceback" not in err
+
+
+def test_a_label_whose_done_report_failed_is_not_printed_again(tmp_path, monkeypatch):
+    """The printer took the label but the done report never arrived. The server reclaims the job later and offers it
+    again: this helper tells the server it's done and does not print the label a second time."""
+    sent = []
+    monkeypatch.setattr(printer, "_send_raster", lambda img, cfg: sent.append(cfg))
+    monkeypatch.setattr(printer, "is_reachable", lambda target, timeout=2.0: True)
+    state = {"gets": 0, "done_calls": 0}
+    done_paths = []
+
+    def handler(req):
+        if req.method == "GET":
+            state["gets"] += 1
+            jobs = [{"id": "job5", "label_kind": "text", "parts": [_label_png()]}] if state["gets"] <= 2 else []
+            return httpx.Response(200, json={"jobs": jobs})
+        state["done_calls"] += 1
+        if state["done_calls"] == 1:
+            raise httpx.ConnectError("reset", request=req)  # the first done report is lost
+        done_paths.append(req.url.path)
+        return httpx.Response(200, json={"ok": True})
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) >= 3:
+            raise KeyboardInterrupt  # end the loop after three passes
+    code = helper.run(_run_settings(tmp_path), "https://nextbox.example.com", "192.168.1.50", "QL-1110NWB",
+                      token_file=_token_file(tmp_path), client=_client(handler), sleep=sleep, log=lambda m: None)
+    assert code == 0
+    assert len(sent) == 1                                   # printed once
+    assert set(done_paths) == {"/helper/jobs/job5/done"}    # and reported done
+
+
+def test_an_unreachable_server_is_retried_with_longer_waits_up_to_a_minute(tmp_path):
+    def down(req):
+        raise httpx.ConnectError("no network", request=req)
+    waits, logged = [], []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) >= 8:
+            raise KeyboardInterrupt
+    code = helper.run(_run_settings(tmp_path), "https://nextbox.example.com", "192.168.1.50", "QL-1110NWB",
+                      token_file=_token_file(tmp_path), client=_client(down), sleep=sleep, log=logged.append)
+    assert code == 0
+    assert waits == [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0, 60.0]
+    assert logged == [helper.UNREACHABLE, "Print Helper stopped."]  # said once, not on every retry
+    assert "each time it's started" not in helper.UNREACHABLE and "Ctrl-C" in helper.UNREACHABLE
+
+
+def test_on_windows_a_token_file_is_refused_with_the_environment_variable_advice(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(helper, "os", type("FakeOS", (), {"name": "nt", "stat": staticmethod(os.stat), "environ": os.environ}))
+    code = helper.run(_run_settings(tmp_path), "https://nextbox.example.com", "192.168.1.50", "QL-1110NWB",
+                      token_file=_token_file(tmp_path), once=True,
+                      client=_client(lambda req: pytest.fail("called the server")))
+    err = capsys.readouterr().err
+    assert code == 1 and "NEXTBOX_HELPER_TOKEN" in err and "chmod" not in err and TOKEN not in err

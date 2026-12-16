@@ -8,6 +8,8 @@ Rules this module keeps:
 - A helper token is shown once (at pairing). Only its SHA-256 hash is stored; the token is never logged.
 - Every job and token is scoped to one household. A token never sees another household's jobs.
 - A claim is one conditional UPDATE (status waiting -> printing), so two helpers can't take the same job.
+- A claim is recorded against the helper token that made it (`claimed_by`, its hash): only that token can report
+  the job done or failed, so a late report from an earlier helper can't finish a job another helper is printing.
 - A job stuck in "printing" for over STUCK_SECONDS goes back to waiting when the next claim happens (plain SQL).
 - The stored label images are cleared as soon as a job is done or failed.
 """
@@ -73,6 +75,10 @@ class PrintQueue:
             self._fail_unfinished(conn, household, "revoked", at)
         return count
 
+    def owner_of(self, token: str) -> str:
+        """The key a claim is recorded against: the hash of a helper token (never the token itself)."""
+        return _hash(token)
+
     def paired(self, household: str) -> bool:
         """True when this household has at least one working (unrevoked) helper token."""
         with self.db.connect() as conn:
@@ -110,7 +116,7 @@ class PrintQueue:
         return job_id
 
     # --- helper side ----------------------------------------------------------------------
-    def claim(self, household: str, limit: int = 1) -> list[dict]:
+    def claim(self, household: str, owner: str, limit: int = 1) -> list[dict]:
         """Claim up to `limit` waiting jobs, one at a time. Each claimed job is returned with its PNG parts
         as base64. A job stuck in printing is first returned to waiting (plain SQL, no timer)."""
         now = int(self.now())
@@ -120,30 +126,31 @@ class PrintQueue:
                 db.print_jobs.c.claimed < now - STUCK_SECONDS)).values(status="waiting"))
         out = []
         for _ in range(max(1, int(limit))):
-            job = self._claim_one(household)
+            job = self._claim_one(household, owner)
             if job is None:
                 break
             out.append(job)
         return out
 
-    def _claim_one(self, household: str) -> dict | None:
+    def _claim_one(self, household: str, owner: str) -> dict | None:
         with self.db.connect() as conn:
             ids = [r[0] for r in conn.execute(select(db.print_jobs.c.id).where(and_(
                 db.print_jobs.c.household_id == household, db.print_jobs.c.status == "waiting"))
                 .order_by(db.print_jobs.c.created, db.print_jobs.c.id).limit(5))]
         for job_id in ids:
-            if self._take(job_id, household):
+            if self._take(job_id, household, owner):
                 return self._with_parts(job_id)
         return None
 
-    def _take(self, job_id: str, household: str | None = None) -> bool:
-        """The one atomic step: waiting -> printing. True only for the caller that changed the row."""
-        where = [db.print_jobs.c.id == job_id, db.print_jobs.c.status == "waiting"]
-        if household is not None:
-            where.append(db.print_jobs.c.household_id == household)
+    def _take(self, job_id: str, household: str, owner: str) -> bool:
+        """The one atomic step: waiting -> printing, recorded against `owner`. True only for the caller that changed
+        the row."""
+        where = [db.print_jobs.c.id == job_id, db.print_jobs.c.status == "waiting",
+                 db.print_jobs.c.household_id == household]
         with self.db.begin() as conn:
             n = conn.execute(update(db.print_jobs).where(and_(*where)).values(
-                status="printing", attempts=db.print_jobs.c.attempts + 1, claimed=int(self.now()))).rowcount
+                status="printing", attempts=db.print_jobs.c.attempts + 1, claimed=int(self.now()),
+                claimed_by=owner)).rowcount
         return n == 1
 
     def _with_parts(self, job_id: str) -> dict | None:
@@ -155,22 +162,22 @@ class PrintQueue:
         pngs = _png_parts(row[2]) if row[2] else []
         return {"id": row[0], "label_kind": row[1], "parts": [base64.b64encode(p).decode() for p in pngs]}
 
-    def done(self, household: str, job_id: str) -> bool:
-        """The helper printed every part. Returns False when the job isn't this household's printing job."""
-        return self._finish_job(household, job_id, status="done", reason=None)
+    def done(self, household: str, owner: str, job_id: str) -> bool:
+        """The helper printed every part. Returns False unless `owner` claimed this job and it is still printing."""
+        return self._finish_job(household, owner, job_id, status="done", reason=None)
 
-    def failed(self, household: str, job_id: str, reason: str) -> bool:
+    def failed(self, household: str, owner: str, job_id: str, reason: str) -> bool:
         """The helper could not print it. `reason` is one of FAIL_REASONS (a code, never text)."""
         if reason not in FAIL_REASONS:
             reason = "print_error"
-        return self._finish_job(household, job_id, status="failed", reason=reason)
+        return self._finish_job(household, owner, job_id, status="failed", reason=reason)
 
-    def _finish_job(self, household: str, job_id: str, status: str, reason: str | None) -> bool:
+    def _finish_job(self, household: str, owner: str, job_id: str, status: str, reason: str | None) -> bool:
         at = int(self.now())
         with self.db.begin() as conn:
             row = conn.execute(select(db.print_jobs.c.ticket_id).where(and_(
                 db.print_jobs.c.id == job_id, db.print_jobs.c.household_id == household,
-                db.print_jobs.c.status == "printing"))).first()
+                db.print_jobs.c.claimed_by == owner, db.print_jobs.c.status == "printing"))).first()
             if row is None:
                 return False
             conn.execute(update(db.print_jobs).where(db.print_jobs.c.id == job_id).values(
