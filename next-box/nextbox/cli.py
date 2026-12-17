@@ -182,32 +182,49 @@ def _copy_to(data_dir, args) -> int:
     return 0
 
 
-def service_active() -> bool:
-    """Is the Next Box service running on this computer (systemctl --user is-active nextbox)? No systemctl (a
-    container, a host): there's no service to ask about, so no."""
+def service_active() -> bool | None:
+    """Is the Next Box service running on this computer (systemctl --user is-active nextbox)? True: yes. False: it
+    said inactive (3) or that there's no such service (4). None: no answer (no systemctl in a container or at a
+    host, no user bus over sudo or ssh, an error, a timeout), so don't take it as "not running"."""
     if not shutil.which("systemctl"):
-        return False
+        return None
     try:
         r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "nextbox"], capture_output=True, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
-        return False
-    return r.returncode == 0
+        return None
+    return True if r.returncode == 0 else False if r.returncode in (3, 4) else None
+
+
+def web_app_answers(port: int) -> bool:
+    """A Next Box answers on this computer's port (`nextbox serve` started by hand, a container): doctor's check."""
+    from .doctor import _page_answers
+    return _page_answers(port)
 
 
 def _amount(tables: int, rows: int) -> str:
     return f"{tables} {'table' if tables == 1 else 'tables'}, {rows:,} {'row' if rows == 1 else 'rows'}"
 
 
-def _restore(data_dir, args) -> int:
+def _restore(data_dir, args, port: int = 8787) -> int:
     """`nextbox db restore BACKUP_FILE [--yes]`: put a backup back in place of the database (SPEC §16). Plain words,
     never the database's address or password. Checks first, asks before, a safety copy, counts after."""
     from . import db, dbtools
     path = Path(args.file).expanduser()
-    if service_active():
+    running = service_active()
+    if running:
         print("Next Box is running, so nothing was restored (it would keep writing to the database meanwhile).\n"
               "Stop it first with: systemctl --user stop nextbox\nthen run this again, and afterwards start it with: "
               "systemctl --user start nextbox", file=sys.stderr)
         return 1
+    if web_app_answers(port):
+        print(f"A Next Box answers on this computer (port {port}), so nothing was restored (it would keep writing to "
+              "the database meanwhile).\nStop it first (systemctl --user stop nextbox, or Ctrl+C where `nextbox "
+              "serve` runs), then run this again.", file=sys.stderr)
+        return 1
+    if running is None:
+        print("Note: couldn't ask systemd whether Next Box is running, and nothing answers on port "
+              f"{port}. Make sure no Next Box uses this database now (`nextbox serve`, a container, a hosted copy "
+              "sharing it): what it writes during the restore would be lost.", file=sys.stderr)
     try:
         source = dbtools.check_restore(path)
     except ValueError as exc:
@@ -241,7 +258,8 @@ def _restore(data_dir, args) -> int:
     if not args.yes:
         try:
             answer = input("Type RESTORE to go ahead: ")
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
+            print()
             answer = ""
         if answer.strip() != "RESTORE":
             print("Nothing was changed.")
@@ -251,9 +269,12 @@ def _restore(data_dir, args) -> int:
     except RuntimeError as exc:
         print(f"error: {dbtools.mask_secret(exc, url)}", file=sys.stderr)
         return 1
-    except Exception as exc:
-        print("error: the restore stopped: " + dbtools.mask_secret(exc, url), file=sys.stderr)
-        print("Check the database with: nextbox doctor", file=sys.stderr)
+    except (Exception, KeyboardInterrupt) as exc:
+        why = "stopped (Ctrl+C) after the backup was put in place" if isinstance(exc, KeyboardInterrupt) else \
+            dbtools.mask_secret(exc, url)
+        print("error: the restore stopped: " + why, file=sys.stderr)
+        print(f"Check the database with: nextbox doctor. A safety copy, if one was made, is the newest "
+              f"{dbtools.SAFETY_NAME}-* in {Path(data_dir) / 'backups'}", file=sys.stderr)
         return 1
     if done.safety is not None:
         size = _amount(done.safety.tables, done.safety.rows)
@@ -684,7 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import run_doctor
         return run_doctor(settings, None, as_json=bool(args.doctor_json or args.json))
     if args.cmd == "db" and args.db_cmd == "restore":  # before anything opens (or makes) the database it replaces
-        return _restore(settings.data_dir, args)
+        return _restore(settings.data_dir, args, settings.port)
     try:
         accounts = Accounts(settings.data_dir)
     except OperationalError:  # PostgreSQL is down or unreachable: one sentence, never a traceback (or the URL)

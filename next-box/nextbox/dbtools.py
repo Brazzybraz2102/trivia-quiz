@@ -446,7 +446,7 @@ HOSTED_NOTE = ("This server's folders are temporary (emptied when it restarts or
 
 
 def backup(data_dir: Path, keep: int | None = None, to: str | Path | None = None, hosted: bool = False,
-           to_later: bool = False) -> Backup:
+           to_later: bool = False, name: str = "nextbox", need=None) -> Backup:
     """Copy the database safely, even while the server is running, and check the copy before saying so:
     SQLite's online backup (then PRAGMA integrity_check, and every table's row count against the database as it
     was at that moment), or pg_dump for PostgreSQL (a plain .sql file you can read and restore with psql; checked
@@ -459,7 +459,9 @@ def backup(data_dir: Path, keep: int | None = None, to: str | Path | None = None
     is made (`check_backup_to`); a copy there that fails sets `copy_error` and leaves the first copy in place.
     `to_later` (NEXTBOX_BACKUP_TO, not a typed --to): the folder is checked only after the first copy is made, so
     an unplugged USB stick at night still leaves tonight's copy in backups/ (and `copy_error` says why not there).
-    `hosted`: the words add that the folder is temporary there (HOSTED_NOTE)."""
+    `hosted`: the words add that the folder is temporary there (HOSTED_NOTE).
+    `name`: what the file's name starts with (restore's safety copies: SAFETY_NAME, never counted by --keep).
+    `need`: PostgreSQL, the tables the copy must have (default: all of Next Box's; check_pg_dump)."""
     if keep is not None and keep < 1:
         raise ValueError("--keep needs a number of copies to keep, 1 or more")
     wanted = to is not None and bool(str(to).strip())
@@ -472,10 +474,10 @@ def backup(data_dir: Path, keep: int | None = None, to: str | Path | None = None
     dest_dir.mkdir(parents=True, exist_ok=True)  # PostgreSQL: the data folder may not be there yet
     stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
     if src is None:
-        dest = _free_name(dest_dir, f"nextbox-{stamp}", ".sql")
-        tables, rows = _backup_postgres(url, dest)
+        dest = _free_name(dest_dir, f"{name}-{stamp}", ".sql")
+        tables, rows = _backup_postgres(url, dest, need)
     else:
-        dest = _free_name(dest_dir, f"nextbox-{stamp}", ".db")
+        dest = _free_name(dest_dir, f"{name}-{stamp}", ".db")
         tables, rows = _backup_sqlite(src, dest)
     report = Backup(path=dest, tables=tables, rows=rows, hosted=hosted)
     if keep is not None:
@@ -697,7 +699,7 @@ def pg_dump_args(url: str) -> tuple[list[str], dict[str, str]]:
     return ["pg_dump", "--no-owner", f"--dbname={conninfo}"], {"PGPASSWORD": password}
 
 
-def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
+def _backup_postgres(url: str, dest: Path, need=None) -> tuple[int, int]:
     if not shutil.which("pg_dump"):
         raise RuntimeError("pg_dump isn't installed (sudo apt install postgresql-client)")
     args, extra = pg_dump_args(url)
@@ -714,7 +716,7 @@ def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
         raise RuntimeError(f"pg_dump failed: {mask_secret(r.stderr.strip()[:300], url)}")
     dest.chmod(0o600)
     with open(dest, errors="replace") as fh:
-        tables, rows = check_pg_dump(fh)
+        tables, rows = check_pg_dump(fh, need)
     if tables is None:
         dest.unlink(missing_ok=True)
         raise RuntimeError("the copy wasn't complete, so it was deleted. Try again; if it fails again, check the "
@@ -738,6 +740,7 @@ class DumpContents:
     done: bool = False
     tables: dict[str, str] = field(default_factory=dict)  # name -> schema
     rows: dict[str, int] = field(default_factory=dict)    # name -> rows copied
+    columns: dict[str, set[str]] = field(default_factory=dict)  # name -> the columns its COPY line names
     marker: str | None = None  # the schema of the test-database marker, when the dump makes it (a test database's)
 
     @property
@@ -761,6 +764,8 @@ def read_pg_dump(lines) -> DumpContents:
             copying = _pg_table(line[len("COPY "):])[1]
             if copying != db.TEST_DATABASE_MARKER:
                 out.rows.setdefault(copying, 0)
+                _, _, cols = line[:-len(" FROM stdin;")].partition(" (")
+                out.columns[copying] = {c.strip().strip('"') for c in cols.rstrip(")").split(",") if c.strip()}
         elif line.startswith("CREATE TABLE "):
             schema, name = _pg_table(line[len("CREATE TABLE "):])
             if name == db.TEST_DATABASE_MARKER:
@@ -807,6 +812,11 @@ SQLITE_HEADER = b"SQLite format 3\x00"
 # backup from an older Next Box may lack tables added since (2.3.0 had no print_jobs); Next Box makes those, empty,
 # when it starts.
 CORE_TABLES = ("households", "users")
+# ... and these columns of them (newer columns are added when Next Box starts: db._add_missing_columns).
+CORE_COLUMNS = {"households": ("id", "name"), "users": ("username", "household_id", "hash")}
+# Restore's safety copies, in backups/ beside the nightly ones but never named like them (BACKUP_NAMES), so
+# `nextbox db backup --keep` never counts or removes them.
+SAFETY_NAME = "nextbox-before-restore"
 NO_PSQL = "psql isn't installed, and restoring a PostgreSQL backup needs it: sudo apt install postgresql-client"
 
 
@@ -850,6 +860,13 @@ class Restored:
         return out
 
 
+def _missing_columns(path: Path, columns: dict[str, set[str]]) -> None:
+    """ValueError when a core table lacks one of Next Box's core columns (CORE_COLUMNS): a foreign database."""
+    for table, want in CORE_COLUMNS.items():
+        if table in columns and (lack := [c for c in want if c not in columns[table]]):
+            raise ValueError(f"{path} isn't a Next Box backup (its {table} table has no {', '.join(lack)})")
+
+
 def backup_kind(path: Path) -> str:
     """"sqlite" for a SQLite file, else "postgresql" (a plain-text pg_dump, checked by check_restore)."""
     with open(path, "rb") as fh:
@@ -872,12 +889,14 @@ def check_restore(path: Path) -> BackupFile:
             with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
                 verdict = c.execute("PRAGMA integrity_check").fetchone()[0]
                 rows = _sqlite_counts(c) if verdict == "ok" else {}
+                columns = {t: {r[1] for r in c.execute(f'PRAGMA table_info("{t}")')} for t in CORE_TABLES if t in rows}
         except sqlite3.Error as exc:
             raise ValueError(f"{path} is damaged: SQLite can't read it ({type(exc).__name__})") from exc
         if verdict != "ok":
             raise ValueError(f"{path} is damaged: SQLite's integrity check failed, so it can't be restored")
         if not set(CORE_TABLES) <= set(rows):
             raise ValueError(f"{path} isn't a Next Box backup (it has no users or households table)")
+        _missing_columns(path, columns)
         return BackupFile(path, kind, rows)
     try:
         with open(path, errors="replace") as fh:
@@ -889,12 +908,14 @@ def check_restore(path: Path) -> BackupFile:
                          "there: it was cut off, or it isn't a backup at all), so it can't be restored")
     if not set(CORE_TABLES) <= set(found.tables):
         raise ValueError(f"{path} isn't a Next Box backup (it has no users or households table)")
+    _missing_columns(path, found.columns)
     return BackupFile(path, kind, {t: found.rows.get(t, 0) for t in found.tables}, dict(found.tables), found.marker)
 
 
 def database_counts(data_dir: Path) -> dict[str, int] | None:
     """Rows in each table of the database Next Box uses here (Next Box's own tables, plus any other table in a
-    SQLite file; never the test-database marker). None when there's no database yet (no SQLite file)."""
+    SQLite file; never the test-database marker). None when there's no database yet: no SQLite file, or none of
+    Next Box's tables in PostgreSQL (a new, empty database)."""
     url = db.url_for(data_dir)
     if not is_postgres(url):
         path = Path(url.removeprefix("sqlite:///"))
@@ -902,7 +923,7 @@ def database_counts(data_dir: Path) -> dict[str, int] | None:
             return None
         with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as c:
             return _sqlite_counts(c)
-    return _pg_counts(url, list(db.metadata.tables))
+    return _pg_counts(url, list(db.metadata.tables)) or None
 
 
 def _pg_counts(url: str, names) -> dict[str, int]:
@@ -919,14 +940,17 @@ def _pg_counts(url: str, names) -> dict[str, int]:
 
 def restore(data_dir: Path, source: BackupFile, safety: bool = True) -> Restored:
     """Put a checked backup (check_restore) in place of the database Next Box uses here. Next Box must be stopped
-    (the CLI checks). First a safety copy of the current database (backup(): checked, in backups/), so a mistaken
-    restore can be undone; no safety copy, no restore. Then:
+    (the CLI checks). First a safety copy of the current database (backup(): checked, in backups/ as
+    SAFETY_NAME-<time>, never pruned by --keep; of the tables it has, so an older or half-made database is copied
+    too; none when there's no database yet), so a mistaken restore can be undone; no safety copy, no restore. Then:
     - SQLite: the backup is copied next to nextbox.db, checked, and put in its place in one step (os.replace), with
       the old -wal/-shm files removed first (SQLite would apply a stale -wal to the new file); private (600).
     - PostgreSQL: one psql run, all or nothing (--single-transaction, ON_ERROR_STOP): drop Next Box's tables (and
       any other table the dump makes), then run the dump. The same connection as pg_dump (pg_conninfo: one --dbname,
       the password only in PGPASSWORD); -X so no ~/.psqlrc. The dump was made with --no-owner, so the tables belong
       to the role psql signs in as: the app's own (checked: `owners`).
+    The test-database marker (db.TEST_DATABASE_MARKER) never comes through a restore, and one already there goes.
+    Ctrl+C before the backup is in place: RuntimeError saying nothing was changed.
     Afterwards every table's rows are counted again and compared with the backup (Restored.differences)."""
     url = db.url_for(data_dir)
     kind = "postgresql" if is_postgres(url) else "sqlite"
@@ -941,9 +965,13 @@ def restore(data_dir: Path, source: BackupFile, safety: bool = True) -> Restored
         raise RuntimeError("that file is the database itself, not a backup of it")
     db.reset_engines()  # no pooled connection in this process keeps the old database open
     made = None
-    if safety and (target is None or target.exists()):
+    if safety:
         try:
-            made = backup(data_dir)
+            have = database_counts(data_dir)
+            if have is not None:
+                made = backup(data_dir, name=SAFETY_NAME, need=set(have) if target is None else None)
+        except KeyboardInterrupt:
+            raise RuntimeError("stopped (Ctrl+C) while making the safety copy, so nothing was restored") from None
         except Exception as exc:
             raise RuntimeError(f"couldn't make a safety copy of the current database first ({mask_secret(exc, url)}), "
                                "so nothing was restored") from exc
@@ -968,6 +996,7 @@ def _restore_sqlite(target: Path, backup: BackupFile) -> dict[str, int]:
             os.fsync(fo.fileno())
         with contextlib.closing(sqlite3.connect(part, isolation_level=None)) as c:
             c.execute("PRAGMA journal_mode=DELETE")  # one plain file: nothing of it waits in a -wal beside it
+            c.execute(f'DROP TABLE IF EXISTS "{db.TEST_DATABASE_MARKER}"')  # a test database's backup: not any more
             if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or _sqlite_counts(c) != backup.rows:
                 raise RuntimeError("the copy of the backup didn't match it, so nothing was restored. Try again")
     except (OSError, sqlite3.Error) as exc:
@@ -977,6 +1006,9 @@ def _restore_sqlite(target: Path, backup: BackupFile) -> dict[str, int]:
     except RuntimeError:
         part.unlink(missing_ok=True)
         raise
+    except KeyboardInterrupt:
+        part.unlink(missing_ok=True)
+        raise RuntimeError("stopped (Ctrl+C) before the backup was put in place, so nothing was changed") from None
     # The safety copy holds what was in the old -wal too (SQLite's online backup reads through it), so the old
     # -wal and -shm can go: left there, SQLite would apply the old database's changes to the restored file.
     for suffix in ("-wal", "-shm", "-journal"):
@@ -995,24 +1027,35 @@ def _quote_ident(name: str) -> str:
 
 def _restore_postgres(url: str, backup: BackupFile) -> tuple[dict[str, int], list[str]]:
     conninfo, password = pg_conninfo(url)
-    # Next Box's tables where it made them (the default schema), and every table the dump makes, as the dump names
-    # it (the test-database marker too, when a test database's dump makes it again). Nothing else is dropped.
-    drops = [_quote_ident(t) for t in db.metadata.tables]
+    # Next Box's tables where it made them (the default schema), the test-database marker, and every table the dump
+    # makes, as the dump names it (the marker too, when a test database's dump makes it). Nothing else is dropped.
+    # No NOTICEs ("table ... does not exist, skipping"): psql's error, if any, is what's left to show.
+    marker = _quote_ident(db.TEST_DATABASE_MARKER)
+    drops = [_quote_ident(t) for t in db.metadata.tables] + [marker]
     made = dict(backup.schemas)
     if backup.marker is not None:
         made[db.TEST_DATABASE_MARKER] = backup.marker
     drops += [(_quote_ident(schema) + "." if schema else "") + _quote_ident(t) for t, schema in made.items()]
-    drop_sql = "".join(f"DROP TABLE IF EXISTS {name};" for name in dict.fromkeys(drops))
+    drop_sql = "SET client_min_messages = warning;" + "".join(f"DROP TABLE IF EXISTS {n};"
+                                                              for n in dict.fromkeys(drops))
+    # After the dump (which empties search_path): a test database's dump made the marker again, so it goes again,
+    # in the same transaction. A real database restored from a test database's backup is never marked.
+    unmark = "RESET search_path;" + (f"DROP TABLE IF EXISTS {_quote_ident(backup.marker)}.{marker};"
+                                     if backup.marker else "") + f"DROP TABLE IF EXISTS {marker};"
     args = ["psql", f"--dbname={conninfo}", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction",
-            "-c", drop_sql, "-f", str(backup.path)]
+            "-c", drop_sql, "-f", str(backup.path), "-c", unmark]
     env = {**os.environ, "PGPASSWORD": password}
     try:
         r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=3600)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"psql didn't finish ({type(exc).__name__}); nothing was changed (it's all or nothing)") \
             from exc
+    except KeyboardInterrupt:  # psql is stopped too (subprocess.run kills it), before its COMMIT
+        raise RuntimeError("stopped (Ctrl+C) while psql ran, so nothing was changed (it's all or nothing)") from None
     if r.returncode != 0:
-        said = mask_secret((r.stderr or r.stdout).strip()[:400], url)
+        lines = (r.stderr or r.stdout).strip().splitlines()
+        errors = [line for line in lines if "ERROR:" in line or "FATAL:" in line] or lines[-3:]
+        said = mask_secret(" ".join(errors)[:400], url)
         raise RuntimeError(f"psql stopped, so nothing was changed (it's all or nothing). It said: {said}")
     from sqlalchemy import create_engine
     engine = create_engine(db._engine_url(url))

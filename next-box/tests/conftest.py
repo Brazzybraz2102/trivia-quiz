@@ -8,15 +8,24 @@ from __future__ import annotations
 # 2. No test ever reads a real .env: NEXTBOX_ENV_FILE points at a file that can't exist (a test that wants an .env
 #    makes its own and points NEXTBOX_ENV_FILE at it).
 # 3. A test that changes DATABASE_URL and leaves it changed fails (`_guard_database_url`).
-# 4. A PostgreSQL database is wiped only if it's empty or carries the test-database marker (`guard_test_database`).
+# 4. A PostgreSQL database is wiped only if its name says it's for tests (or NEXTBOX_TEST_DATABASE_OK=1 this run) and
+#    it's empty or carries the test-database marker (`guard_test_database`).
+# 5. No Next Box setting comes from the shell either (a sourced .env exports NEXTBOX_PRACTICE_URL, NEXTBOX_DATA_DIR,
+#    NEXTBOX_BACKUP_TO ...: the practice database is dropped and re-seeded by tests), and every test starts with the
+#    environment the one before it started with (`_guard_database_url`).
 import atexit
 import os
 import shutil
 import tempfile
 from pathlib import Path
 
+TEST_DATABASE_OK = "NEXTBOX_TEST_DATABASE_OK"
+for _key in [k for k in os.environ if k.startswith("NEXTBOX_") and k != TEST_DATABASE_OK]:
+    del os.environ[_key]
 SHELL_DATABASE_URL = os.environ.get("DATABASE_URL")
 TEST_DATABASE_URL = SHELL_DATABASE_URL or None  # the one database tests may wipe (None: SQLite, a temp file each)
+# The database addresses a test may never leave changed (NEXTBOX_PRACTICE_URL: build_practice drops and re-seeds it).
+DATABASE_ADDRESSES = {"DATABASE_URL": SHELL_DATABASE_URL, "NEXTBOX_PRACTICE_URL": None}
 _NO_ENV_DIR = tempfile.mkdtemp(prefix="nextbox-tests-")
 atexit.register(shutil.rmtree, _NO_ENV_DIR, True)
 NO_ENV_FILE = str(Path(_NO_ENV_DIR) / "never-made" / ".env")  # its folder is never made, so it can't exist
@@ -26,7 +35,7 @@ from datetime import date  # noqa: E402
 
 import pytest  # noqa: E402
 
-from nextbox import printer  # noqa: E402
+from nextbox import config, printer  # noqa: E402
 from nextbox.config import Settings  # noqa: E402
 from nextbox.jobs import Context  # noqa: E402
 from nextbox.store import Store  # noqa: E402
@@ -124,8 +133,16 @@ def practice_twin(url: str) -> str:
     return f"{base}/{name}_practice{q}{query}"
 
 
-TEST_DATABASE_OK = "NEXTBOX_TEST_DATABASE_OK"
 _checked: set[str] = set()
+
+
+def _name(url: str) -> str:
+    """The database's own name (a SQLite file's name), without its address or password."""
+    from sqlalchemy.engine import make_url
+    try:
+        return Path(make_url(url).database or "").name
+    except Exception:
+        return ""
 
 
 def _which(url: str) -> str:
@@ -138,18 +155,26 @@ def _which(url: str) -> str:
         return "that database"
 
 
+def looks_like_a_test_database(url: str) -> bool:
+    """Its name says it's for tests: "test" somewhere in it (nbtest, nextbox_test, nbtest_practice)."""
+    return "test" in _name(url).lower()
+
+
 def guard_test_database(url: str | None, *, missing_ok: bool = False) -> None:
-    """Before the first wipe of a database in this run, look at it. No tables: mark it as a test database (an empty
-    table named db.TEST_DATABASE_MARKER) and go on. The marker: go on. Tables but no marker: this looks like a real
-    Next Box database, so stop the whole run (pytest.exit) before anything is wiped, unless NEXTBOX_TEST_DATABASE_OK=1
-    says it's for tests (then it's marked, once). Opened with a plain engine: db.database() would make Next Box's
-    tables first. `missing_ok`: a database that isn't there (no practice twin) has nothing to wipe."""
+    """Before the first wipe of a database in this run, look at it (opened with a plain engine: db.database() would
+    make Next Box's tables first). It's used only when (a) its name says it's for tests (`looks_like_a_test_database`)
+    or NEXTBOX_TEST_DATABASE_OK=1 is set for this run, and (b) it has no tables (then it's marked: an empty table
+    named db.TEST_DATABASE_MARKER) or carries the marker. Anything else stops the whole run (pytest.exit) before
+    anything is wiped. A database with tables and no marker is never marked, whatever is set: it may be a real Next
+    Box database, and only a person emptying it makes it a test database. `missing_ok`: a database that isn't there
+    (no practice twin) has nothing to wipe."""
     if not url or url in _checked:
         return
     from sqlalchemy import create_engine, inspect, text
 
     from nextbox import db
     marker = db.TEST_DATABASE_MARKER
+    said_ok = os.environ.get(TEST_DATABASE_OK) == "1"
     engine = create_engine(db._engine_url(url))
     try:
         try:
@@ -161,13 +186,19 @@ def guard_test_database(url: str | None, *, missing_ok: bool = False) -> None:
             raise
         with conn, conn.begin():
             names = set(inspect(conn).get_table_names())
-            if names and marker not in names and os.environ.get(TEST_DATABASE_OK) != "1":
+            if names and marker not in names:
                 pytest.exit(
                     f"The tests stopped before touching anything: {_which(url)} already has tables "
                     f"({len(names)}) but isn't marked as a test database, so it looks like a real Next Box database, "
+                    "and the tests wipe the database they use. Point DATABASE_URL at a new, empty database made for "
+                    "the tests, with \"test\" in its name (for example nextbox_test). The tests never mark or wipe "
+                    "this one.", returncode=3)
+            if not (looks_like_a_test_database(url) or said_ok):
+                pytest.exit(
+                    f"The tests stopped before touching anything: {_which(url)} doesn't have \"test\" in its name, "
                     "and the tests wipe the database they use. Point DATABASE_URL at an empty database made for the "
-                    f"tests. If this one really is only for tests, run the tests once with {TEST_DATABASE_OK}=1: that "
-                    f"marks it (the empty table {marker}), and everything in it will be deleted.", returncode=3)
+                    f"tests, with \"test\" in its name (for example nextbox_test). ({TEST_DATABASE_OK}=1 lets one "
+                    "run use it anyway; it isn't remembered.)", returncode=3)
             if marker not in names:
                 conn.execute(text(f'CREATE TABLE "{marker}" (note TEXT)'))
                 if engine.dialect.name == "postgresql":
@@ -178,30 +209,62 @@ def guard_test_database(url: str | None, *, missing_ok: bool = False) -> None:
     _checked.add(url)
 
 
+_real_load_dotenv = config.load_dotenv
+
+
+def _load_dotenv_in_tests(*args, **kwargs):
+    """config.load_dotenv in tests: a .env that sets a database address (a real one, beside the installed app)
+    fails the test at once, before anything in it can use that database, and the address is put back."""
+    before = {key: os.environ.get(key) for key in DATABASE_ADDRESSES}
+    try:
+        return _real_load_dotenv(*args, **kwargs)
+    finally:
+        if changed := [key for key, value in before.items() if os.environ.get(key) != value]:
+            for key in changed:
+                _put_back(key, before[key])
+            pytest.fail(f"a .env set {', '.join(changed)} (it's back as it was now): tests may only use the "
+                        "database the shell gave them. Use monkeypatch.setenv for a test's own address.",
+                        pytrace=False)
+
+
+config.load_dotenv = _load_dotenv_in_tests
+
+
+def _put_back(key: str, value: str | None) -> None:
+    if value is None:
+        os.environ.pop(key, None)
+    else:
+        os.environ[key] = value
+
+
 @pytest.fixture(autouse=True)
 def _guard_database_url():
-    """Fails the test (and puts it back) when DATABASE_URL isn't what the shell gave: something loaded a .env or
-    set it and left it set. Named with a leading _ so it's the first autouse fixture set up (pytest orders a file's
-    fixtures by name) and so the last torn down: after monkeypatch has put back what a test set with it.
-    test_test_database_guard pins that order."""
+    """Fails the test when a database address (DATABASE_URL, NEXTBOX_PRACTICE_URL) isn't what the shell gave:
+    something loaded a .env or set it and left it set. And every variable a test leaves changed is put back (a .env
+    sets more than addresses: NEXTBOX_DATA_DIR ...), so the next test starts as this one did. Named with a leading _
+    so it's the first autouse fixture set up (pytest orders a file's fixtures by name) and so the last torn down:
+    after monkeypatch has put back what a test set with it. test_test_database_guard pins that order."""
     def check(when: str) -> None:
-        now = os.environ.get("DATABASE_URL")
-        if now == SHELL_DATABASE_URL:
-            return
-        if SHELL_DATABASE_URL is None:
-            os.environ.pop("DATABASE_URL", None)
-        else:
-            os.environ["DATABASE_URL"] = SHELL_DATABASE_URL
-        pytest.fail(f"DATABASE_URL changed {when} (it's back as the shell gave it now). Something loaded a .env or "
-                    "set it and left it set; tests may only use the database the shell gave them. Use "
-                    "monkeypatch.setenv for a test's own address.", pytrace=False)
+        changed = [key for key, value in DATABASE_ADDRESSES.items() if os.environ.get(key) != value]
+        for key in changed:
+            _put_back(key, DATABASE_ADDRESSES[key])
+        if changed:
+            pytest.fail(f"{', '.join(changed)} changed {when} (it's back as the shell gave it now). Something loaded "
+                        "a .env or set it and left it set; tests may only use the database the shell gave them. Use "
+                        "monkeypatch.setenv for a test's own address.", pytrace=False)
     if os.environ.get("NEXTBOX_ENV_FILE") != NO_ENV_FILE:
         os.environ["NEXTBOX_ENV_FILE"] = NO_ENV_FILE
         pytest.fail("NEXTBOX_ENV_FILE was changed and left changed by an earlier test: tests never read a real .env "
                     "(use monkeypatch.setenv)", pytrace=False)
     check("before this test")
+    before = dict(os.environ)
     yield
-    check("during this test")
+    try:
+        check("during this test")
+    finally:
+        for key in set(before) | set(os.environ):
+            if key != "PYTEST_CURRENT_TEST" and os.environ.get(key) != before.get(key):
+                _put_back(key, before.get(key))
 
 
 @pytest.fixture(autouse=True)

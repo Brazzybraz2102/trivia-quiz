@@ -326,8 +326,11 @@ systemctl --user start nextbox
 It checks the backup first (a `.db` copy must pass SQLite's integrity check; a `.sql` copy must end with
 pg_dump's "dump complete" line) and shows both sides, `Current database (PostgreSQL): 23 tables, 1,204 rows` and
 `Backup ...: 21 tables, 277 rows (checked)`, then asks you to type `RESTORE` (`--yes` skips the question). Before
-it changes anything it makes a safety copy of the current database in `backups/` and prints the command that
-puts it back, so a restore can be undone. Then:
+it changes anything it makes a safety copy of the current database in `backups/`
+(`nextbox-before-restore-<time>`, which `--keep` never counts or removes) and prints the command that puts it
+back, so a restore can be undone. A new, empty database has nothing to copy (`Current database: none yet`).
+It refuses while Next Box runs (systemd says so, or the web app answers on this computer), and says so when it
+can't ask systemd. Then:
 - **SQLite:** the backup is copied next to `nextbox.db`, checked, and put in its place (the old `-wal` and
   `-shm` files go: the safety copy has what was in them).
 - **PostgreSQL:** one `psql` run, all or nothing: Next Box's tables are dropped and the dump is run in one

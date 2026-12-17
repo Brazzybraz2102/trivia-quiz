@@ -77,28 +77,60 @@ def _run_inner(tmp_path: Path, tests: str, env_extra: dict | None = None, databa
 
 
 def test_a_test_that_loads_a_env_fails_and_the_next_one_is_safe(tmp_path):
-    """Whatever loads a .env with a DATABASE_URL in it (here load_settings given that file), the test that did it
-    fails loudly, DATABASE_URL is put back, and the next test's fresh_database never targets it (nothing listens on
-    port 1, so a wipe there would be an error)."""
+    """Whatever loads a .env with a database address in it (here load_settings given that file), the test that did
+    it fails at once (the rest of it never runs with that address), the address is put back, and so is everything
+    else the .env set: the next test's fresh_database and build_practice never target it (nothing listens on port
+    1, so a wipe there would be an error), and it never sees the .env's NEXTBOX_DATA_DIR."""
     real_env = tmp_path / "real.env"
-    real_env.write_text("DATABASE_URL=postgresql://someone@127.0.0.1:1/real\n")
+    real_env.write_text("DATABASE_URL=postgresql://someone@127.0.0.1:1/real\n"
+                        "NEXTBOX_PRACTICE_URL=postgresql://someone@127.0.0.1:1/real_practice\n"
+                        f"NEXTBOX_DATA_DIR={tmp_path / 'real-data'}\n")
+    data_only = tmp_path / "data.env"
+    data_only.write_text(f"NEXTBOX_DATA_DIR={tmp_path / 'real-data'}\nNEXTBOX_BACKUP_TO={tmp_path / 'usb'}\n")
+    ran_on = tmp_path / "ran-on"
     r = _run_inner(tmp_path, f"""
         import os
         from pathlib import Path
+        from nextbox import dbtools
         from nextbox.config import load_settings
 
         def test_a_loads_the_real_env():
             load_settings(Path({str(real_env)!r}))
-            assert os.environ["DATABASE_URL"].endswith(":1/real")  # loaded, as 2.4.0 did
+            Path({str(ran_on)!r}).write_text(os.environ.get("DATABASE_URL", ""))  # never gets here
 
-        def test_b_runs_on_sqlite():
-            assert "DATABASE_URL" not in os.environ
+        def test_b_runs_on_sqlite(tmp_path):
+            assert "DATABASE_URL" not in os.environ and "NEXTBOX_PRACTICE_URL" not in os.environ
+            assert "NEXTBOX_DATA_DIR" not in os.environ
+            assert dbtools.practice_url(tmp_path).startswith("sqlite:///")
+
+        def test_c_loads_a_env_without_an_address():
+            load_settings(Path({str(data_only)!r}))
+            assert os.environ["NEXTBOX_DATA_DIR"].endswith("real-data")
+
+        def test_d_starts_as_test_c_did():
+            assert "NEXTBOX_DATA_DIR" not in os.environ and "NEXTBOX_BACKUP_TO" not in os.environ
     """)
     out = r.stdout + r.stderr
     assert r.returncode == 1, out
-    # test_a passes its own checks, then errors at teardown; test_b runs on SQLite with DATABASE_URL gone again.
-    assert "2 passed, 1 error" in out and "DATABASE_URL changed during this test" in out, out
-    assert "ERROR test_inner.py::test_a_loads_the_real_env" in out and "127.0.0.1" not in out  # never the address
+    assert "1 failed, 3 passed" in out and "a .env set DATABASE_URL, NEXTBOX_PRACTICE_URL" in out, out
+    assert "FAILED test_inner.py::test_a_loads_the_real_env" in out and "127.0.0.1" not in out  # never the address
+    assert not ran_on.exists()
+
+
+def test_next_box_settings_never_come_from_the_shell(tmp_path):
+    """A shell that sourced a .env exports NEXTBOX_PRACTICE_URL (build_practice drops and re-seeds that database),
+    NEXTBOX_DATA_DIR and the rest: the tests never see them. NEXTBOX_TEST_DATABASE_OK is the guard's own."""
+    r = _run_inner(tmp_path, """
+        import os
+        from nextbox import dbtools
+
+        def test_nothing_from_the_shell(tmp_path):
+            assert not [k for k in os.environ if k.startswith("NEXTBOX_") and k not in (
+                "NEXTBOX_ENV_FILE", "NEXTBOX_TEST_DATABASE_OK", "NEXTBOX_ALLOW_PRIVATE_URLS")]
+            assert dbtools.practice_url(tmp_path) == f"sqlite:///{tmp_path / 'practice' / 'nextbox.db'}"
+    """, env_extra={"NEXTBOX_PRACTICE_URL": "postgresql://someone@127.0.0.1:1/real_practice",
+                    "NEXTBOX_DATA_DIR": str(tmp_path / "real-data"), "NEXTBOX_BACKUP_TO": str(tmp_path / "usb")})
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def _sqlite(tmp_path: Path, name: str, tables: tuple = ()) -> str:
@@ -118,32 +150,50 @@ def _tables(url: str) -> set[str]:
         engine.dispose()
 
 
-def test_an_empty_database_is_marked_and_a_marked_one_is_used(tmp_path):
-    empty = _sqlite(tmp_path, "empty.db")
+def test_an_empty_database_is_marked_and_a_marked_one_is_used(tmp_path, monkeypatch):
+    monkeypatch.delenv(conftest.TEST_DATABASE_OK, raising=False)
+    empty = _sqlite(tmp_path, "nbtest.db")
     conftest.guard_test_database(empty)
     assert _tables(empty) == {db.TEST_DATABASE_MARKER}
-    marked = _sqlite(tmp_path, "marked.db", ("users", db.TEST_DATABASE_MARKER))
+    marked = _sqlite(tmp_path, "nextbox_test.db", ("users", db.TEST_DATABASE_MARKER))
     conftest.guard_test_database(marked)
     assert _tables(marked) == {"users", db.TEST_DATABASE_MARKER}
 
 
+def test_a_database_without_test_in_its_name_needs_the_ok_every_run(tmp_path, monkeypatch):
+    """An empty database is often a real one that Next Box hasn't filled yet (right after createdb or
+    setup-postgres). Its name doesn't say it's for tests, so it's never used, or marked, without
+    NEXTBOX_TEST_DATABASE_OK=1, and that is never remembered: the next run without it stops again, marker or not."""
+    monkeypatch.delenv(conftest.TEST_DATABASE_OK, raising=False)
+    empty = _sqlite(tmp_path, "nextbox.db")
+    with pytest.raises(pytest.exit.Exception) as e:
+        conftest.guard_test_database(empty)
+    assert "doesn't have \"test\" in its name" in str(e.value) and _tables(empty) == set()
+    assert empty not in conftest._checked
+    monkeypatch.setenv(conftest.TEST_DATABASE_OK, "1")
+    conftest.guard_test_database(empty)
+    assert _tables(empty) == {db.TEST_DATABASE_MARKER}
+    monkeypatch.delenv(conftest.TEST_DATABASE_OK)
+    conftest._checked.discard(empty)
+    with pytest.raises(pytest.exit.Exception):
+        conftest.guard_test_database(empty)
+    assert not conftest.looks_like_a_test_database("postgresql://nextbox:pw@127.0.0.1/nextbox")
+    assert conftest.looks_like_a_test_database("postgresql://nbtest:nbtest@127.0.0.1/nbtest_practice")
+
+
 def test_a_database_with_tables_and_no_marker_is_refused(tmp_path, monkeypatch):
     monkeypatch.delenv(conftest.TEST_DATABASE_OK, raising=False)
-    real = _sqlite(tmp_path, "real.db", ("users", "households"))
-    with pytest.raises(pytest.exit.Exception) as e:
-        conftest.guard_test_database(real)
-    words = str(e.value)
-    assert "looks like a real Next Box database" in words and "NEXTBOX_TEST_DATABASE_OK=1" in words
-    assert _tables(real) == {"users", "households"} and real not in conftest._checked  # untouched, asked again next time
-    with sqlite3.connect(real.removeprefix("sqlite:///")) as c:
-        assert c.execute("SELECT x FROM users").fetchall() == [("kept",)]
-    # Said to be for tests (NEXTBOX_TEST_DATABASE_OK=1, once): marked, and from then on used without asking.
-    monkeypatch.setenv(conftest.TEST_DATABASE_OK, "1")
-    conftest.guard_test_database(real)
-    assert db.TEST_DATABASE_MARKER in _tables(real)
-    monkeypatch.delenv(conftest.TEST_DATABASE_OK)
-    conftest._checked.discard(real)
-    conftest.guard_test_database(real)
+    real = _sqlite(tmp_path, "nextbox_test.db", ("users", "households"))
+    for ok in ("", "1"):  # whatever is set: only a person emptying it makes it a test database
+        monkeypatch.setenv(conftest.TEST_DATABASE_OK, ok)
+        with pytest.raises(pytest.exit.Exception) as e:
+            conftest.guard_test_database(real)
+        words = str(e.value)
+        assert "looks like a real Next Box database" in words and "never mark or wipe this one" in words
+        assert "NEXTBOX_TEST_DATABASE_OK" not in words  # no hint that would mark a real database
+        assert _tables(real) == {"users", "households"} and real not in conftest._checked  # untouched
+        with sqlite3.connect(real.removeprefix("sqlite:///")) as c:
+            assert c.execute("SELECT x FROM users").fetchall() == [("kept",)]
 
 
 def test_the_marker_is_never_next_box_s_own_table(tmp_path):
@@ -176,10 +226,11 @@ def test_install_runs_the_tests_on_throwaway_sqlite_only():
 @pytest.mark.skipif(not PG, reason="PostgreSQL: a real-looking database next to the test database")
 def test_a_real_looking_postgres_database_is_never_wiped(tmp_path):
     """A whole run pointed at a PostgreSQL database that has tables and no marker stops before any test, and the
-    database keeps its rows. With NEXTBOX_TEST_DATABASE_OK=1 it's marked and used."""
+    database keeps its rows, NEXTBOX_TEST_DATABASE_OK=1 or not. An empty one without "test" in its name is used
+    only on a run with NEXTBOX_TEST_DATABASE_OK=1."""
     from sqlalchemy.engine import make_url
     base = make_url(PG)
-    name = f"{base.database}_guard_{os.getpid()}"
+    name = f"nbreal_guard_{os.getpid()}"
     admin = create_engine(db._engine_url(PG), isolation_level="AUTOCOMMIT")
     try:
         with admin.connect() as conn:
@@ -189,21 +240,23 @@ def test_a_real_looking_postgres_database_is_never_wiped(tmp_path):
                 pytest.skip(f"can't make a database here ({type(exc).__name__})")
         url = base.set(database=name).render_as_string(hide_password=False)
         real = create_engine(db._engine_url(url))
+        # Empty, as right after createdb: not used, not marked.
+        r = _run_inner(tmp_path, "def test_anything():\n    pass\n", database_url=url)
+        assert r.returncode == 3 and "doesn't have \"test\" in its name" in r.stdout + r.stderr, r.stdout + r.stderr
+        with real.connect() as conn:
+            assert inspect(conn).get_table_names() == []
+        # Then Next Box fills it.
         with real.begin() as conn:
             conn.execute(text("CREATE TABLE users (username TEXT)"))
             conn.execute(text("INSERT INTO users VALUES ('mike'), ('sam')"))
-        r = _run_inner(tmp_path, "def test_anything():\n    pass\n", database_url=url)
-        out = r.stdout + r.stderr
-        assert r.returncode == 3 and "looks like a real Next Box database" in out, out
-        assert base.password not in out
-        with real.connect() as conn:
-            assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 2
-            assert db.TEST_DATABASE_MARKER not in inspect(conn).get_table_names()
-        r = _run_inner(tmp_path, "def test_anything():\n    pass\n", database_url=url,
-                       env_extra={conftest.TEST_DATABASE_OK: "1"})
-        assert r.returncode == 0, r.stdout + r.stderr
-        with real.connect() as conn:
-            assert db.TEST_DATABASE_MARKER in inspect(conn).get_table_names()
+        for extra in ({}, {conftest.TEST_DATABASE_OK: "1"}):
+            r = _run_inner(tmp_path, "def test_anything():\n    pass\n", database_url=url, env_extra=extra)
+            out = r.stdout + r.stderr
+            assert r.returncode == 3 and "looks like a real Next Box database" in out, out
+            assert base.password not in out
+            with real.connect() as conn:
+                assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 2
+                assert db.TEST_DATABASE_MARKER not in inspect(conn).get_table_names()
         real.dispose()
     finally:
         with admin.connect() as conn:

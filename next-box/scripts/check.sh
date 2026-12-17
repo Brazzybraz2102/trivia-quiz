@@ -13,8 +13,8 @@ if [[ ! -x "$PY" ]]; then
   echo "No Python at $PY. Run scripts/install.sh first (or set NEXTBOX_PYTHON to the Python that has Next Box)."
   exit 1
 fi
-# The tests never read .env (a file that can't exist: /dev/null isn't a folder). A database they use must be empty or
-# carry the test-database marker (tests/conftest.py, SPEC §16).
+# The tests never read .env (a file that can't exist: /dev/null isn't a folder). A database they use must have "test"
+# in its name and be empty or carry the test-database marker (tests/conftest.py, SPEC §16).
 NO_ENV=/dev/null/no-such.env
 echo "1/4  Python tests on SQLite, clock on UTC"
 env -u DATABASE_URL TZ=UTC NEXTBOX_ENV_FILE="$NO_ENV" "$PY" -m pytest -q -p no:cacheprovider
