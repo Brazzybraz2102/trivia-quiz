@@ -315,6 +315,15 @@ def no_real_timer(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_real_tunnel(monkeypatch):
+    """Doctor asks systemd whether cloudflared runs (a PC Next Box moved away from flags a tunnel left on). Tests
+    never ask the real one: on Mike's PC the tunnel runs, which failed the move tests during his update. A test
+    that needs the tunnel on or off sets its own."""
+    from nextbox import doctor
+    monkeypatch.setattr(doctor, "_cloudflared_on", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def no_desktop_notifications(monkeypatch):
     """install.sh runs these tests on Mike's desktop: never pop up a real notification (notify-send) there.
     Tests that want to see what would have been shown read this list."""

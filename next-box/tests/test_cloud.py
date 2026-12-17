@@ -327,4 +327,4 @@ def test_the_container_files_do_not_hold_a_secret_value():
 
 def test_this_is_the_release_that_can_be_hosted():
     """2.2.0: the first version with hosted mode (still true in 2.4.1), the container and the Blueprint (DEPLOY.md)."""
-    assert config.app_version() == "2.4.1"
+    assert config.app_version() == "2.4.2"

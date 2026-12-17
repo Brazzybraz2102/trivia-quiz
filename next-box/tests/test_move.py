@@ -2365,3 +2365,13 @@ def test_the_docs_and_scripts_name_the_dashboard_as_it_is_now():
     assert "Never paste" in trouble and "systemctl status cloudflared" in trouble
     ha = readme.split("### 8. Home Assistant")[1].split("\n## ")[0]
     assert "restart Home Assistant" in ha
+
+
+def test_the_tests_never_ask_this_pc_whether_its_tunnel_runs(monkeypatch):
+    """conftest's no_real_tunnel: on a PC whose real tunnel runs (Mike's), doctor's moved-away check must still
+    see none in tests, or test_after_moving_away_the_old_pc_stays_off fails there and stops the update."""
+    import subprocess
+    from nextbox import doctor
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a) or subprocess.CompletedProcess(a, 0, "active\n", ""))
+    assert doctor._cloudflared_on() is False and calls == []
