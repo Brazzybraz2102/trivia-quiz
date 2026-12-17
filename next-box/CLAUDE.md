@@ -74,6 +74,8 @@ scripts/browser-tests.sh               # the web app in a real headless Chromium
 scripts/check.sh                       # every check, in CI's order: SQLite on UTC and New York time, PostgreSQL
                                        # when DATABASE_URL is set, browser at home and hosted. Run it before a commit
 ```
+Tests never read `.env`; a database used for tests must be empty or carry the `nextbox_test_database` marker
+(SPEC §16, the test-database guard in `tests/conftest.py`; `NEXTBOX_TEST_DATABASE_OK=1` once marks one).
 Browser tests (`tests/browser/*.spec.js`, run by `scripts/browser-tests.sh`): a throwaway Next Box from
 `tests/browser/serve.py` (temp data folder, `NEXTBOX_DRY_RUN=1`, no printer, no AI key, a stand-in read-back for
 Snap like the Python tests' `create_app(vision=...)`, its own accounts in `accounts.json`), and `helpers.js` fails

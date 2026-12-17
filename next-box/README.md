@@ -620,8 +620,18 @@ says nothing about backups.
 
 A copy holds everyone's lists, journal pages and photos, so keep it as private as the
 computer itself. It does **not** hold `secret.key` (the file that unlocks everyone's linked-app
-passwords): back up the whole `~/.local/share/nextbox` folder once to have that too. To put a copy
-back, see `DATABASE.md` → Backups.
+passwords): back up the whole `~/.local/share/nextbox` folder once to have that too.
+
+**To put a copy back** (SQLite or PostgreSQL, the same steps):
+```bash
+systemctl --user stop nextbox
+~/.local/share/nextbox/app/.venv/bin/nextbox db restore ~/.local/share/nextbox/backups/nextbox-20261216-172448.sql
+systemctl --user start nextbox
+```
+It checks the backup, shows what's in the database now and in the backup, and asks you to type `RESTORE`. It
+first saves a safety copy of the database as it is (and prints the command that puts that back), then restores
+and counts every table again: `Restored ...: 21 tables, 277 rows, the same as the backup.` A PostgreSQL restore
+needs `psql` (`sudo apt install postgresql-client`) and is all or nothing. More in `DATABASE.md` → Backups.
 
 ## Status icon in the top bar
 A small square in the desktop's top bar shows how Next Box is doing:

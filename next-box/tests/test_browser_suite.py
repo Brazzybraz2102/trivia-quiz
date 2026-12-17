@@ -151,6 +151,8 @@ def test_the_config_runs_one_fresh_server_headless_and_the_runner_installs_nothi
 def test_the_github_workflow_runs_the_same_checks():
     """The workflow can't run here; its YAML is read and each command checked against what scripts/check.sh and
     this suite run: SQLite on two clocks, PostgreSQL, the heic extra, the browser tests at home and hosted."""
+    if not WORKFLOW.is_file():  # an installed copy (~/.local/share/nextbox/app) has next-box/ only, no .github
+        pytest.skip(f"no {WORKFLOW.name} here: this copy of Next Box isn't the whole repository (an installed copy)")
     yaml = pytest.importorskip("yaml")
     wf = yaml.safe_load(WORKFLOW.read_text())
     assert wf["permissions"] == {"contents": "read"} and wf["defaults"]["run"]["working-directory"] == "next-box"

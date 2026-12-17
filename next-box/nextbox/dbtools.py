@@ -469,7 +469,7 @@ def backup(data_dir: Path, keep: int | None = None, to: str | Path | None = None
     if src is not None and not src.exists():
         raise RuntimeError(f"there's no database at {src} yet (Next Box hasn't run here), so there's nothing to copy")
     dest_dir = Path(data_dir) / "backups"
-    dest_dir.mkdir(exist_ok=True)
+    dest_dir.mkdir(parents=True, exist_ok=True)  # PostgreSQL: the data folder may not be there yet
     stamp = f"{datetime.now():%Y%m%d-%H%M%S}"
     if src is None:
         dest = _free_name(dest_dir, f"nextbox-{stamp}", ".sql")
@@ -617,8 +617,10 @@ def _free_name(folder: Path, stem: str, suffix: str) -> Path:
 
 
 def _sqlite_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Rows in every table of a SQLite database (SQLite's own and the test-database marker left out)."""
     names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' "
-                                        "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+                                        "AND name NOT LIKE 'sqlite_%' ORDER BY name")
+             if r[0] != db.TEST_DATABASE_MARKER]
     return {n: conn.execute(f'SELECT count(*) FROM "{n}"').fetchone()[0] for n in names}
 
 
@@ -664,11 +666,10 @@ def _conninfo_value(value) -> str:
     return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def pg_dump_args(url: str) -> tuple[list[str], dict[str, str]]:
-    """pg_dump's command line and the extra environment for DATABASE_URL. Everything goes in one --dbname=<conninfo>
-    (so a database name can never be read as an option), with the URL's own settings such as sslmode=require and
-    sslrootcert (dropping them would let pg_dump fall back to sslmode=prefer). The password goes only in PGPASSWORD,
-    never on the command line."""
+def pg_conninfo(url: str) -> tuple[str, str]:
+    """DATABASE_URL as one libpq conninfo string and its password (or ""). Everything but the password goes in the
+    conninfo, with the URL's own settings such as sslmode=require and sslrootcert (dropping them would let the client
+    fall back to sslmode=prefer). The password is for PGPASSWORD only, never a command line."""
     u = make_url(url)
     query = dict(u.query)
     password = query.pop("password", None)
@@ -686,8 +687,14 @@ def pg_dump_args(url: str) -> tuple[list[str], dict[str, str]]:
     if u.database:
         parts["dbname"] = u.database
     parts.update(query)
-    conninfo = " ".join(f"{key}={_conninfo_value(value)}" for key, value in parts.items())
-    return ["pg_dump", "--no-owner", f"--dbname={conninfo}"], {"PGPASSWORD": password or ""}
+    return " ".join(f"{key}={_conninfo_value(value)}" for key, value in parts.items()), password or ""
+
+
+def pg_dump_args(url: str) -> tuple[list[str], dict[str, str]]:
+    """pg_dump's command line and the extra environment for DATABASE_URL. Everything goes in one --dbname=<conninfo>
+    (so a database name can never be read as an option); the password goes only in PGPASSWORD (pg_conninfo)."""
+    conninfo, password = pg_conninfo(url)
+    return ["pg_dump", "--no-owner", f"--dbname={conninfo}"], {"PGPASSWORD": password}
 
 
 def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
@@ -715,28 +722,65 @@ def _backup_postgres(url: str, dest: Path) -> tuple[int, int]:
     return tables, rows
 
 
-def check_pg_dump(lines) -> tuple[int | None, int]:
-    """A plain pg_dump, read line by line (a dump with photos in it is big): its completion line must be there and
-    every table Next Box has must be created in it. Returns (tables, rows copied) or (None, 0) when it isn't a
-    complete copy."""
-    made, rows, copying, done = set(), 0, False, False
+_PG_TABLE = re.compile(r'^(?:"?(\w+)"?\.)?"?(\w+)"?')
+
+
+def _pg_table(text: str) -> tuple[str, str]:
+    """(schema, table) from the start of `public.users (...` or `"public"."users" ...` in a dump."""
+    m = _PG_TABLE.match(text)
+    return (m.group(1) or "", m.group(2)) if m else ("", "")
+
+
+@dataclass
+class DumpContents:
+    """What a plain pg_dump holds: whether it finished (its completion line), the tables it makes (schema, name)
+    and the rows it copies into each. The test-database marker is left out of both."""
+    done: bool = False
+    tables: dict[str, str] = field(default_factory=dict)  # name -> schema
+    rows: dict[str, int] = field(default_factory=dict)    # name -> rows copied
+    marker: str | None = None  # the schema of the test-database marker, when the dump makes it (a test database's)
+
+    @property
+    def total_rows(self) -> int:
+        return sum(self.rows.values())
+
+
+def read_pg_dump(lines) -> DumpContents:
+    """Read a plain pg_dump line by line (a dump with photos in it is big). COPY's text format writes one line per
+    row (a newline inside a value is written as \\n), ended by a line holding only \\."""
+    out = DumpContents()
+    copying = None
     for line in lines:
         line = line.rstrip("\n")
-        if copying:
+        if copying is not None:
             if line == "\\.":
-                copying = False
-            else:
-                rows += 1
+                copying = None
+            elif copying != db.TEST_DATABASE_MARKER:
+                out.rows[copying] = out.rows.get(copying, 0) + 1
         elif line.startswith("COPY ") and line.endswith(" FROM stdin;"):
-            copying = True
+            copying = _pg_table(line[len("COPY "):])[1]
+            if copying != db.TEST_DATABASE_MARKER:
+                out.rows.setdefault(copying, 0)
         elif line.startswith("CREATE TABLE "):
-            if m := re.match(r"^CREATE TABLE (?:\w+\.)?\"?(\w+)\"? \(", line):
-                made.add(m.group(1))
+            schema, name = _pg_table(line[len("CREATE TABLE "):])
+            if name == db.TEST_DATABASE_MARKER:
+                out.marker = schema
+            elif name:
+                out.tables[name] = schema
         elif line.startswith(PG_DUMP_DONE):
-            done = True
-    if not done or not set(db.metadata.tables) <= made:
+            out.done = True
+    return out
+
+
+def check_pg_dump(lines, need=None) -> tuple[int | None, int]:
+    """A plain pg_dump, read line by line: its completion line must be there and every table in `need` (default:
+    every table Next Box has) must be created in it. Returns (tables, rows copied) or (None, 0) when it isn't a
+    complete copy. The test-database marker (db.TEST_DATABASE_MARKER) is never counted."""
+    found = read_pg_dump(lines)
+    need = set(db.metadata.tables) if need is None else set(need)
+    if not found.done or not need <= set(found.tables):
         return None, 0
-    return len(made), rows
+    return len(found.tables), found.total_rows
 
 
 def list_backups(dest_dir: Path) -> list[Path]:
@@ -755,6 +799,232 @@ def prune_backups(dest_dir: Path, keep: int) -> list[Path]:
         old.unlink()
         gone.append(old)
     return gone
+
+
+# --- restoring a backup (`nextbox db restore`) -----------------------------------------------------------------
+SQLITE_HEADER = b"SQLite format 3\x00"
+# What every Next Box database has had since its first version: a backup without them isn't a Next Box backup. A
+# backup from an older Next Box may lack tables added since (2.3.0 had no print_jobs); Next Box makes those, empty,
+# when it starts.
+CORE_TABLES = ("households", "users")
+NO_PSQL = "psql isn't installed, and restoring a PostgreSQL backup needs it: sudo apt install postgresql-client"
+
+
+@dataclass
+class BackupFile:
+    """A backup checked before it's restored: its kind ("sqlite" or "postgresql"), its tables and rows."""
+    path: Path
+    kind: str
+    rows: dict[str, int]                      # table -> rows
+    schemas: dict[str, str] = field(default_factory=dict)  # PostgreSQL: table -> schema, as the dump makes it
+    marker: str | None = None  # PostgreSQL: the dump makes the test-database marker too (in this schema)
+
+    @property
+    def tables(self) -> int:
+        return len(self.rows)
+
+    @property
+    def total(self) -> int:
+        return sum(self.rows.values())
+
+    def missing(self) -> list[str]:
+        """Next Box's tables this backup doesn't have (it's from an older Next Box)."""
+        return [t for t in db.metadata.tables if t not in self.rows]
+
+
+@dataclass
+class Restored:
+    backup: BackupFile
+    safety: Backup | None
+    rows: dict[str, int]          # what the database holds now, for the backup's tables
+    owners: list[str] = field(default_factory=list)  # PostgreSQL: tables owned by another role than the app's
+
+    def differences(self) -> list[str]:
+        out = []
+        for table, want in self.backup.rows.items():
+            got = self.rows.get(table)
+            if got is None:
+                out.append(f"{table} isn't there (the backup has {_plural(want, 'row')})")
+            elif got != want:
+                out.append(f"{table} has {_plural(got, 'row')} (the backup has {want})")
+        return out
+
+
+def backup_kind(path: Path) -> str:
+    """"sqlite" for a SQLite file, else "postgresql" (a plain-text pg_dump, checked by check_restore)."""
+    with open(path, "rb") as fh:
+        return "sqlite" if fh.read(len(SQLITE_HEADER)) == SQLITE_HEADER else "postgresql"
+
+
+def check_restore(path: Path) -> BackupFile:
+    """Look at a backup before restoring it: a SQLite copy must pass PRAGMA integrity_check and have Next Box's core
+    tables; a PostgreSQL copy (a plain pg_dump) must have its completion line and the core tables. ValueError with
+    one plain sentence when it isn't a backup that can be restored."""
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"there's no file at {path}")
+    try:
+        kind = backup_kind(path)
+    except OSError as exc:
+        raise ValueError(f"can't read {path} ({exc.strerror or type(exc).__name__})") from exc
+    if kind == "sqlite":
+        try:
+            with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+                verdict = c.execute("PRAGMA integrity_check").fetchone()[0]
+                rows = _sqlite_counts(c) if verdict == "ok" else {}
+        except sqlite3.Error as exc:
+            raise ValueError(f"{path} is damaged: SQLite can't read it ({type(exc).__name__})") from exc
+        if verdict != "ok":
+            raise ValueError(f"{path} is damaged: SQLite's integrity check failed, so it can't be restored")
+        if not set(CORE_TABLES) <= set(rows):
+            raise ValueError(f"{path} isn't a Next Box backup (it has no users or households table)")
+        return BackupFile(path, kind, rows)
+    try:
+        with open(path, errors="replace") as fh:
+            found = read_pg_dump(fh)
+    except OSError as exc:
+        raise ValueError(f"can't read {path} ({exc.strerror or type(exc).__name__})") from exc
+    if not found.done:
+        raise ValueError(f"{path} isn't a complete PostgreSQL backup (its last line, \"{PG_DUMP_DONE}\", isn't "
+                         "there: it was cut off, or it isn't a backup at all), so it can't be restored")
+    if not set(CORE_TABLES) <= set(found.tables):
+        raise ValueError(f"{path} isn't a Next Box backup (it has no users or households table)")
+    return BackupFile(path, kind, {t: found.rows.get(t, 0) for t in found.tables}, dict(found.tables), found.marker)
+
+
+def database_counts(data_dir: Path) -> dict[str, int] | None:
+    """Rows in each table of the database Next Box uses here (Next Box's own tables, plus any other table in a
+    SQLite file; never the test-database marker). None when there's no database yet (no SQLite file)."""
+    url = db.url_for(data_dir)
+    if not is_postgres(url):
+        path = Path(url.removeprefix("sqlite:///"))
+        if not path.exists():
+            return None
+        with contextlib.closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=30)) as c:
+            return _sqlite_counts(c)
+    return _pg_counts(url, list(db.metadata.tables))
+
+
+def _pg_counts(url: str, names) -> dict[str, int]:
+    """Rows in each of these tables that exists (opened without making any table, unlike db.database)."""
+    from sqlalchemy import create_engine
+    engine = create_engine(db._engine_url(url))
+    try:
+        with engine.connect() as conn:
+            have = set(inspect(conn).get_table_names())
+            return {n: conn.execute(text(f'SELECT COUNT(*) FROM "{n}"')).scalar() or 0 for n in names if n in have}
+    finally:
+        engine.dispose()
+
+
+def restore(data_dir: Path, source: BackupFile, safety: bool = True) -> Restored:
+    """Put a checked backup (check_restore) in place of the database Next Box uses here. Next Box must be stopped
+    (the CLI checks). First a safety copy of the current database (backup(): checked, in backups/), so a mistaken
+    restore can be undone; no safety copy, no restore. Then:
+    - SQLite: the backup is copied next to nextbox.db, checked, and put in its place in one step (os.replace), with
+      the old -wal/-shm files removed first (SQLite would apply a stale -wal to the new file); private (600).
+    - PostgreSQL: one psql run, all or nothing (--single-transaction, ON_ERROR_STOP): drop Next Box's tables (and
+      any other table the dump makes), then run the dump. The same connection as pg_dump (pg_conninfo: one --dbname,
+      the password only in PGPASSWORD); -X so no ~/.psqlrc. The dump was made with --no-owner, so the tables belong
+      to the role psql signs in as: the app's own (checked: `owners`).
+    Afterwards every table's rows are counted again and compared with the backup (Restored.differences)."""
+    url = db.url_for(data_dir)
+    kind = "postgresql" if is_postgres(url) else "sqlite"
+    if source.kind != kind:
+        here = "PostgreSQL (DATABASE_URL in .env)" if kind == "postgresql" else "a SQLite file"
+        raise RuntimeError(f"that's a {'SQLite' if source.kind == 'sqlite' else 'PostgreSQL'} backup, but Next Box "
+                           f"here uses {here}: restore a backup of the same kind")
+    if kind == "postgresql" and not shutil.which("psql"):
+        raise RuntimeError(NO_PSQL)
+    target = None if kind == "postgresql" else Path(url.removeprefix("sqlite:///"))
+    if target is not None and target.exists() and target.resolve() == source.path.resolve():
+        raise RuntimeError("that file is the database itself, not a backup of it")
+    db.reset_engines()  # no pooled connection in this process keeps the old database open
+    made = None
+    if safety and (target is None or target.exists()):
+        try:
+            made = backup(data_dir)
+        except Exception as exc:
+            raise RuntimeError(f"couldn't make a safety copy of the current database first ({mask_secret(exc, url)}), "
+                               "so nothing was restored") from exc
+    if target is None:
+        rows, owners = _restore_postgres(url, source)
+    else:
+        rows, owners = _restore_sqlite(target, source), []
+    db.reset_engines()
+    return Restored(backup=source, safety=made, rows=rows, owners=owners)
+
+
+def _restore_sqlite(target: Path, backup: BackupFile) -> dict[str, int]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.parent / f".{target.name}.restoring"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(part)
+    try:
+        _new_private_file(part)
+        with open(backup.path, "rb") as fi, open(part, "wb") as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+            fo.flush()
+            os.fsync(fo.fileno())
+        with contextlib.closing(sqlite3.connect(part, isolation_level=None)) as c:
+            c.execute("PRAGMA journal_mode=DELETE")  # one plain file: nothing of it waits in a -wal beside it
+            if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok" or _sqlite_counts(c) != backup.rows:
+                raise RuntimeError("the copy of the backup didn't match it, so nothing was restored. Try again")
+    except (OSError, sqlite3.Error) as exc:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"couldn't copy the backup ({getattr(exc, 'strerror', None) or type(exc).__name__}), "
+                           "so nothing was restored") from exc
+    except RuntimeError:
+        part.unlink(missing_ok=True)
+        raise
+    # The safety copy holds what was in the old -wal too (SQLite's online backup reads through it), so the old
+    # -wal and -shm can go: left there, SQLite would apply the old database's changes to the restored file.
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{target}{suffix}").unlink(missing_ok=True)
+    os.replace(part, target)
+    target.chmod(0o600)
+    with contextlib.closing(sqlite3.connect(f"{target.resolve().as_uri()}?mode=ro", uri=True)) as c:
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise RuntimeError("the restored database failed SQLite's integrity check: restore the safety copy")
+        return _sqlite_counts(c)
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _restore_postgres(url: str, backup: BackupFile) -> tuple[dict[str, int], list[str]]:
+    conninfo, password = pg_conninfo(url)
+    # Next Box's tables where it made them (the default schema), and every table the dump makes, as the dump names
+    # it (the test-database marker too, when a test database's dump makes it again). Nothing else is dropped.
+    drops = [_quote_ident(t) for t in db.metadata.tables]
+    made = dict(backup.schemas)
+    if backup.marker is not None:
+        made[db.TEST_DATABASE_MARKER] = backup.marker
+    drops += [(_quote_ident(schema) + "." if schema else "") + _quote_ident(t) for t, schema in made.items()]
+    drop_sql = "".join(f"DROP TABLE IF EXISTS {name};" for name in dict.fromkeys(drops))
+    args = ["psql", f"--dbname={conninfo}", "-X", "-q", "-v", "ON_ERROR_STOP=1", "--single-transaction",
+            "-c", drop_sql, "-f", str(backup.path)]
+    env = {**os.environ, "PGPASSWORD": password}
+    try:
+        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, timeout=3600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"psql didn't finish ({type(exc).__name__}); nothing was changed (it's all or nothing)") \
+            from exc
+    if r.returncode != 0:
+        said = mask_secret((r.stderr or r.stdout).strip()[:400], url)
+        raise RuntimeError(f"psql stopped, so nothing was changed (it's all or nothing). It said: {said}")
+    from sqlalchemy import create_engine
+    engine = create_engine(db._engine_url(url))
+    try:
+        with engine.connect() as conn:
+            me = conn.execute(text("SELECT current_user")).scalar()
+            owned = dict(conn.execute(text("SELECT tablename, tableowner FROM pg_tables "
+                                           "WHERE schemaname = current_schema()")).all())
+    finally:
+        engine.dispose()
+    owners = sorted(t for t in backup.rows if t in owned and owned[t] != me)
+    return _pg_counts(url, list(backup.rows)), owners
 
 
 # --- the practice database ---------------------------------------------------------------

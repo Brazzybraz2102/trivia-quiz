@@ -320,6 +320,12 @@ print_jobs = Table(
     Index("ix_print_jobs_household_status", "household_id", "status"),
 )
 
+# The test-database marker (SPEC §16, the test-database guard): an empty table the test suite (tests/conftest.py)
+# puts in a PostgreSQL database before it may wipe it. A real Next Box database never has it, so the tests refuse to
+# wipe a database that has tables but no marker. Never part of `metadata`: Next Box never makes, copies, moves or
+# counts it (dbtools leaves it out of backup checks and restores).
+TEST_DATABASE_MARKER = "nextbox_test_database"
+
 _engines: dict[str, Engine] = {}
 _lock = threading.Lock()
 

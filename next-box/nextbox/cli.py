@@ -182,6 +182,98 @@ def _copy_to(data_dir, args) -> int:
     return 0
 
 
+def service_active() -> bool:
+    """Is the Next Box service running on this computer (systemctl --user is-active nextbox)? No systemctl (a
+    container, a host): there's no service to ask about, so no."""
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        r = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "nextbox"], capture_output=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def _amount(tables: int, rows: int) -> str:
+    return f"{tables} {'table' if tables == 1 else 'tables'}, {rows:,} {'row' if rows == 1 else 'rows'}"
+
+
+def _restore(data_dir, args) -> int:
+    """`nextbox db restore BACKUP_FILE [--yes]`: put a backup back in place of the database (SPEC §16). Plain words,
+    never the database's address or password. Checks first, asks before, a safety copy, counts after."""
+    from . import db, dbtools
+    path = Path(args.file).expanduser()
+    if service_active():
+        print("Next Box is running, so nothing was restored (it would keep writing to the database meanwhile).\n"
+              "Stop it first with: systemctl --user stop nextbox\nthen run this again, and afterwards start it with: "
+              "systemctl --user start nextbox", file=sys.stderr)
+        return 1
+    try:
+        source = dbtools.check_restore(path)
+    except ValueError as exc:
+        print(f"error: {exc}. Nothing was changed.", file=sys.stderr)
+        return 1
+    url = db.url_for(data_dir)
+    postgres = dbtools.is_postgres(url)
+    if source.kind != ("postgresql" if postgres else "sqlite"):
+        here = "PostgreSQL (DATABASE_URL in .env)" if postgres else "a SQLite file (no DATABASE_URL in .env)"
+        print(f"error: that's a {'SQLite' if source.kind == 'sqlite' else 'PostgreSQL'} backup, but Next Box here "
+              f"uses {here}. Restore a backup of the same kind. Nothing was changed.", file=sys.stderr)
+        return 1
+    if postgres and not shutil.which("psql"):
+        print(f"error: {dbtools.NO_PSQL}. Nothing was changed.", file=sys.stderr)
+        return 1
+    try:
+        now = dbtools.database_counts(data_dir)
+    except Exception as exc:
+        print("error: " + (database_down(False) if postgres else f"can't read the database ({type(exc).__name__})")
+              + " Nothing was changed.", file=sys.stderr)
+        return 1
+    kind = "PostgreSQL" if postgres else "SQLite"
+    print(f"Current database ({kind}): " + ("none yet" if now is None else _amount(len(now), sum(now.values()))))
+    print(f"Backup {source.path}: {_amount(source.tables, source.total)} (checked)")
+    if missing := source.missing():
+        print(f"  It's from an older Next Box: it has no {', '.join(missing)}. Next Box makes "
+              f"{'that table' if len(missing) == 1 else 'those tables'}, empty, when it starts.")
+    print("Restoring replaces everything in the current database with what's in the backup.")
+    if now is not None:
+        print("A safety copy of the current database is made first, so this can be undone.")
+    if not args.yes:
+        try:
+            answer = input("Type RESTORE to go ahead: ")
+        except EOFError:
+            answer = ""
+        if answer.strip() != "RESTORE":
+            print("Nothing was changed.")
+            return 1
+    try:
+        done = dbtools.restore(data_dir, source)
+    except RuntimeError as exc:
+        print(f"error: {dbtools.mask_secret(exc, url)}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print("error: the restore stopped: " + dbtools.mask_secret(exc, url), file=sys.stderr)
+        print("Check the database with: nextbox doctor", file=sys.stderr)
+        return 1
+    if done.safety is not None:
+        size = _amount(done.safety.tables, done.safety.rows)
+        print(f"Safety copy of the database as it was: {done.safety.path} ({size})")
+        print(f"  To undo this restore: nextbox db restore {done.safety.path}")
+    differs = done.differences()
+    if differs:
+        print("Restored, but it doesn't match the backup: " + "; ".join(differs) + ".", file=sys.stderr)
+        if done.safety is not None:
+            print(f"Put the database back as it was with: nextbox db restore {done.safety.path}", file=sys.stderr)
+        return 1
+    print(f"Restored {source.path}: {_amount(len(done.rows), sum(done.rows.values()))}, the same as the backup.")
+    if done.owners:
+        print("Note: these tables belong to another database user than the one in DATABASE_URL, so Next Box may "
+              "not be able to change them: " + ", ".join(done.owners), file=sys.stderr)
+        return 1
+    print("Start Next Box again with: systemctl --user start nextbox")
+    return 0
+
+
 def _db(data_dir, args, settings=None) -> int:
     from . import dbtools
     practice = getattr(args, "practice", False)
@@ -508,6 +600,11 @@ def main(argv: list[str] | None = None) -> int:
     bk.add_argument("--to", default=None, metavar="DIR",
                     help="also put a checked copy in DIR, on another disk, a USB stick or a synced folder "
                          "(--keep applies there too). Without it: NEXTBOX_BACKUP_TO in .env, if set")
+    rs = dbs.add_parser("restore", help="put a backup back in place of the database (stop Next Box first; a safety "
+                                         "copy of the current database is made)")
+    rs.add_argument("file", metavar="BACKUP_FILE",
+                    help="a copy `nextbox db backup` made (backups/nextbox-....db or .sql)")
+    rs.add_argument("--yes", action="store_true", help="don't ask: go ahead without typing RESTORE")
     cp = dbs.add_parser("copy-to", help="copy everything into another, empty database: PostgreSQL at home or at a "
                                         "hosting company (scripts/cloud-migrate.sh, DEPLOY.md)")
     cp.add_argument("url", help="postgresql://user:password@host/nextbox, or - to read it from stdin (it holds "
@@ -586,6 +683,8 @@ def main(argv: list[str] | None = None) -> int:
         # fix), not a traceback, and the status icon (--json) still gets one JSON object.
         from .doctor import run_doctor
         return run_doctor(settings, None, as_json=bool(args.doctor_json or args.json))
+    if args.cmd == "db" and args.db_cmd == "restore":  # before anything opens (or makes) the database it replaces
+        return _restore(settings.data_dir, args)
     try:
         accounts = Accounts(settings.data_dir)
     except OperationalError:  # PostgreSQL is down or unreachable: one sentence, never a traceback (or the URL)

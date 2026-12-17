@@ -32,7 +32,10 @@ if [[ $MOVED == no ]]; then
       || echo "Couldn't turn that on, so Next Box starts only once you log in. Later: sudo loginctl enable-linger $USER"
   fi
   echo "Checking everything works (about 5-10 minutes)..."
-  if ! .venv/bin/python -m pytest -q; then
+  # The tests always run on throwaway SQLite files: never on the database DATABASE_URL names (in the shell or in
+  # .env), and they never read this folder's .env (NEXTBOX_ENV_FILE: a file that can't exist, /dev/null isn't a
+  # folder). tests/conftest.py holds the same rules; SPEC §16, the test-database guard.
+  if ! env -u DATABASE_URL NEXTBOX_ENV_FILE=/dev/null/no-such.env .venv/bin/python -m pytest -q; then
     echo
     if systemctl --user is-active --quiet nextbox.service 2>/dev/null; then
       echo "Some checks failed (the lines above), so Next Box wasn't restarted: it keeps running as it was."

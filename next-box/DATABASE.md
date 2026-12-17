@@ -315,7 +315,30 @@ one it can't write in, or an unplugged USB stick is refused in one sentence.
 A nightly copy is one command away, and off until you run it (README "Backups"):
 `systemctl --user enable --now nextbox-backup.timer`. `nextbox doctor` says when the last copy was made.
 
-To restore: stop the service, copy the backup over `nextbox.db`, then start the service again.
+**Putting a backup back** (the same command for SQLite and PostgreSQL):
+
+```bash
+systemctl --user stop nextbox                                   # it refuses while Next Box runs
+.venv/bin/nextbox db restore ~/.local/share/nextbox/backups/nextbox-20261216-172448.sql
+systemctl --user start nextbox
+```
+
+It checks the backup first (a `.db` copy must pass SQLite's integrity check; a `.sql` copy must end with
+pg_dump's "dump complete" line) and shows both sides, `Current database (PostgreSQL): 23 tables, 1,204 rows` and
+`Backup ...: 21 tables, 277 rows (checked)`, then asks you to type `RESTORE` (`--yes` skips the question). Before
+it changes anything it makes a safety copy of the current database in `backups/` and prints the command that
+puts it back, so a restore can be undone. Then:
+- **SQLite:** the backup is copied next to `nextbox.db`, checked, and put in its place (the old `-wal` and
+  `-shm` files go: the safety copy has what was in them).
+- **PostgreSQL:** one `psql` run, all or nothing: Next Box's tables are dropped and the dump is run in one
+  transaction, so if anything goes wrong nothing has changed. It signs in as `DATABASE_URL`'s user (the password
+  only in `PGPASSWORD`), so the tables belong to Next Box's own user. It needs `psql`:
+  `sudo apt install postgresql-client`.
+
+Afterwards it counts every table again and says `Restored ...: 21 tables, 277 rows, the same as the backup.`, or
+which tables differ. A backup from an older Next Box is fine: tables added since (2.3.0 had no `print_jobs`) are
+made, empty, when Next Box starts. It never prints the database's address or password.
+
 Also keep `secret.key`, which is next to the database. Without it, the to-do app connections
 saved in the backup can't be unlocked.
 
@@ -399,9 +422,9 @@ FROM tasks GROUP BY owner ORDER BY open DESC;
 - **Strict types.** `SELECT '2026-13-45'::date;` is an error, not a strange string.
 - **Many connections at once**, with row locking: Next Box locks a read-back while it's confirmed,
   so two taps can't both delete the same task.
-- **`pg_dump`**: `nextbox db backup` now writes a `.sql` file you can open and read. Restoring is
-  `psql -h 127.0.0.1 -U nextbox nextbox_practice < backups/nextbox-....sql` (try it on the
-  practice database, never on the real one while Next Box is running).
+- **`pg_dump`**: `nextbox db backup` now writes a `.sql` file you can open and read. Put one back with
+  `nextbox db restore backups/nextbox-....sql` (Next Box stopped; see Backups above). By hand, `psql` into an
+  empty database works too: `psql -h 127.0.0.1 -U nextbox nextbox_practice < backups/nextbox-....sql`.
 
 **Going live later:** a cloud provider gives you a `postgresql://...` address. You'd run
 `nextbox db copy-to <that address>` to move your data, put the address in `DATABASE_URL`, and

@@ -185,7 +185,11 @@ Settings form.
 - **Backups (§16):** `nextbox db backup` never reports a copy it hasn't checked; a copy that fails its check is
   deleted. The nightly timer is the one timer Next Box has, and it is installed off: no script or code ever
   turns it on; only the person does (`systemctl --user enable --now nextbox-backup.timer`). Doctor says when the
-  last copy was made and whether the timer is on; on and no copy for two days is a ✗.
+  last copy was made and whether the timer is on; on and no copy for two days is a ✗. `nextbox db restore` puts a
+  backup back (§16: Next Box stopped, checked first, typed RESTORE, a safety copy before, counted after).
+- **Tests never touch a real database (§16, the test-database guard):** they never read `.env`, use only the
+  DATABASE_URL the shell gave them, and wipe a database only when it's empty or carries the `nextbox_test_database`
+  marker. install.sh runs them with DATABASE_URL unset, on throwaway SQLite.
 
 ## 14. Printers and label colors
 **Drivers** (`nextbox/printer.py`) and how they connect:
@@ -604,6 +608,37 @@ helper_tokens and print_jobs (Print Helper: created on every install, but only a
   doesn't stop the service) and makes DIR if it can; doctor then says whether DIR is there (• plug it in), its
   last copy or • none yet, and • "isn't allowed to write in the second backup folder yet" (run install.sh again)
   when the unit lacks that line.
+- **Restore** (`nextbox db restore BACKUP_FILE [--yes]`, `cli._restore`, `dbtools.check_restore`/`restore`):
+  refused while `systemctl --user is-active nextbox` says it runs (no systemctl: not asked). The backup is checked
+  first (`check_restore`): SQLite by its header, `PRAGMA integrity_check` and the core tables (users, households);
+  PostgreSQL (a plain pg_dump) by its completion line and the core tables (`read_pg_dump`: tables, rows per table).
+  A backup from an older Next Box may lack newer tables (2.3.0: no helper_tokens or print_jobs); they're made,
+  empty, when Next Box starts. A backup of the other kind than the database here is refused. Both sides' tables
+  and rows are shown, and nothing happens unless the person types RESTORE (or `--yes`). Then a safety copy of the
+  current database (`backup()`, checked; no safety copy, no restore) and its undo command. SQLite: copied to a
+  hidden `.nextbox.db.restoring` (new file, 600), checked, the old -wal/-shm/-journal removed, `os.replace`d over
+  nextbox.db, integrity-checked again. PostgreSQL: one `psql` (`--dbname=<pg_conninfo>`, the password only in
+  PGPASSWORD, `-X -q -v ON_ERROR_STOP=1 --single-transaction`) runs `DROP TABLE IF EXISTS` for Next Box's tables and
+  the dump's own, then the dump: all or nothing. The dump has no owners (pg_dump --no-owner), so the tables belong
+  to DATABASE_URL's user; restore checks that (`Restored.owners`). Afterwards every table of the backup is counted
+  again and compared (`Restored.differences`): "the same as the backup", or which differ (exit 1). The database
+  is opened by no Next Box code before it (the CLI dispatches restore before `Accounts`). Never the address or a
+  password in what it prints (`mask_secret`); no psql: `sudo apt install postgresql-client`.
+- **The test-database guard** (`tests/conftest.py`): the tests never read a `.env` and never wipe a database that
+  might be real. 2.4.0's install.sh ran the suite in the installed app folder, a test's `load_settings()` loaded
+  the real `.env`, its DATABASE_URL stayed in the environment, and `fresh_database` wiped the real database
+  before every test. The rules: (1) when conftest loads, before any test, it remembers DATABASE_URL exactly as the
+  shell gave it (`TEST_DATABASE_URL`; unset = SQLite in temp folders) and `fresh_database` uses only that; (2) it
+  points NEXTBOX_ENV_FILE at a file that can't exist (a test that needs an .env makes its own); (3) the autouse
+  `_guard_database_url` (set up first, torn down last) fails a test that leaves DATABASE_URL changed, and puts it
+  back; (4) before the first wipe of a database in a run (`guard_test_database`: the test database, its
+  `_practice` twin, anything `spare_postgres_url` hands out) it looks: no tables, it's marked with an empty table
+  `nextbox_test_database` (`db.TEST_DATABASE_MARKER`); the marker, go on; tables and no marker, the run stops
+  (`pytest.exit`) before anything is wiped, saying it looks like a real Next Box database, unless
+  `NEXTBOX_TEST_DATABASE_OK=1` (then it's marked, once). The marker is never in `db.metadata`: Next Box never
+  makes, copies, moves or counts it (`_sqlite_counts`, `read_pg_dump`/`check_pg_dump` and restore leave it out).
+  (5) install.sh runs the tests as `env -u DATABASE_URL NEXTBOX_ENV_FILE=/dev/null/no-such.env ... pytest`, and
+  scripts/check.sh sets the same NEXTBOX_ENV_FILE on every run, so a home install always tests on throwaway SQLite.
 
 ## 17. My list, tags and ADHD support
 **My list** (`nextbox/mylist.py`): every person's built-in to-do list. Built-in task ids look like

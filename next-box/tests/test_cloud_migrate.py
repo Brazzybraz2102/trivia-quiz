@@ -121,7 +121,8 @@ def test_check_only_looks_and_says_what_it_found(home, tmp_path, capsys):
         else:
             assert "Encrypted:  not needed" in out and "SQLite" in out
         plain = create_engine(db._engine_url(target))
-        assert inspect(plain).get_table_names() == []  # --check created nothing
+        # --check created nothing (the test-database marker is the guard's, tests/conftest.py)
+        assert [t for t in inspect(plain).get_table_names() if t != db.TEST_DATABASE_MARKER] == []
         plain.dispose()
 
         # A Next Box that started there once: its own bookkeeping rows don't make it "not empty"...
