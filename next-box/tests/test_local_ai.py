@@ -1094,7 +1094,7 @@ def test_list_reads_custom_marks_by_their_own_names(tmp_path):
     (got, [body]) = read_with(tmp_path, "list", marks, said=said)
     assert "format" not in body
     assert [(r.mark, r.which) for r in got.read_back.rows] == [
-        ("done", 1), ("tomorrow", 2), ("note", 3), ("drop", 4), ("note", 0), ("none", 0)]
+        ("done", 1), ("tomorrow", 2), ("note", 3), ("drop", 4), ("note", scan.NOT_THEIRS), ("none", 0)]
     assert got.read_back.rows[4].confidence == local_list.UNSURE  # a ✓ isn't one of theirs
     planner = effective({"mark_style": "planner"})
     rows_ = local_list.parse("A | D\nB | dot\nC | X\nD | arrow", planner).rows
@@ -1167,3 +1167,119 @@ def test_snap_try_raw_prints_each_reply_on_the_screen_only(tmp_path, monkeypatch
     assert "  Raw reply 2 of 2:" in out
     assert dump(tmp_path) == everything and rows(tmp_path, "events") == [] and rows(tmp_path, "scans") == []
     assert "Quetzal" not in caplog.text and "I see a cat" not in caplog.text
+
+
+# ------------------------------------------------------------------ "list": review fixes (2.5.1)
+def rows_of(reply, marks=None, manifest=None) -> list[tuple]:
+    return [(r.row, r.mark) for r in local_list.parse(reply, marks, manifest).rows]
+
+
+THREE = [{"row": 1, "content": "Team standup"}, {"row": 2, "content": "Dentist cleaning"},
+         {"row": 3, "content": "Pay water bill"}]
+
+
+@pytest.mark.parametrize("reply, manifest, want", [
+    # A row it can't read keeps the rows after it on their own tasks: its list numbers, or the ticket's words.
+    ("1. Team standup → ✓\nDentist ??? \n3. Pay bill → X", None, [(1, "done"), (3, "drop")]),
+    ("1. Team standup → ✓\n2. ??? → empty\n3. Pay water bill → X", THREE, [(1, "done"), (2, "none"), (3, "drop")]),
+    # A row read again after its list corrects that row, never the 6th.
+    ("1. A → ✓\n2. B → ✓\n3. C → ✓\n4. D → empty\n5. E → X\nWait, row 3 looks wrong…\n3. C → empty", None,
+     [(1, "done"), (2, "done"), (3, "none"), (4, "none"), (5, "drop")]),
+    # The label's key is never a row.
+    ("✓ done | check mark\n→ move | arrow\n✗ drop | X\nTeam standup | ✓\nDentist | empty\nPay bill | X", None,
+     [(1, "done"), (2, "none"), (3, "drop")]),
+    ("1. ✓ done → check mark\n2. → move → arrow\n3. ✗ drop → X\n4. Team standup → ✓\n5. Dentist → X", None,
+     [(1, "done"), (2, "drop")]),
+    # SCHEDULE events it called "empty" (not "no box") are not on the ticket: its words line the rows up.
+    ("Trash pickup | empty\nTeam standup | ✓\nDentist cleaning | empty\nFarrier visit | empty\nPay water bill | X",
+     THREE, [(1, "done"), (2, "none"), (3, "drop")]),
+    # Words that match no row on the ticket at all say nothing: numbered top to bottom as before.
+    ("Quetzal | ✓\nZebra | X", THREE, [(1, "done"), (2, "drop")]),
+])
+def test_list_rows_stay_on_their_own_tasks(reply, manifest, want):
+    assert rows_of(reply, None, manifest) == want
+
+
+def test_list_lines_rows_up_with_the_ticket_through_read(tmp_path):
+    said = "Trash pickup | empty\nTeam standup | ✓\nFarrier visit | ✓\nDentist cleaning | arrow\nPay water bill | X"
+    got, _ = read_with(tmp_path, "list", None, THREE, said=said)
+    assert [(r.row, r.mark) for r in got.read_back.rows] == [(1, "done"), (2, "tomorrow"), (3, "drop")]
+
+
+@pytest.mark.parametrize("extra", ["Notes", "Confidence", "Row number"])
+def test_a_table_header_with_another_column_is_never_a_row(extra):
+    cells = {"Notes": ("", "faint"), "Confidence": ("high", "90%"), "Row number": ("1", "2")}[extra]
+    reply = (f"| Task | Mark | {extra} |\n|---|---|---|\n| Team standup | ✓ | {cells[0]} |\n"
+             f"| Dentist | X | {cells[1]} |")
+    got = local_list.parse(reply, None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "done"), (2, "drop")] and got.tasks == ["Team standup", "Dentist"]
+
+
+@pytest.mark.parametrize("reply", [
+    "Team standup: ✓\nDentist: X", "Team standup — ✓\nDentist — X", "Team standup - check mark\nDentist - X",
+    "**Team standup**: ✓\n**Dentist**: X", "1. Team standup\n   Mark: ✓\n2. Dentist\n   Mark: X",
+])
+def test_list_reads_plain_lines_with_a_colon_or_dash(reply):
+    got = local_list.parse(reply + "\nCODE: 260929-X5C8", None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "done"), (2, "drop")] and got.tasks == ["Team standup", "Dentist"]
+
+
+def test_list_never_reads_its_prose_as_rows():
+    reply = ("Here are the rows:\nWait — let's look again.\nNote: row 2 might be a faint check.\nMark: empty\n"
+             "Team standup | ✓\nCODE: 260929-X5C8")
+    assert rows_of(reply) == [(1, "done")]
+
+
+@pytest.mark.parametrize("reply, notes", [
+    ("Team standup | ✓\nCODE: 260929-X5C8\nWIN: none\nNOTES: none\nNote: row 2 was hard to read, it might be a "
+     "faint check.", ""),
+    ("Team standup | ✓\nCODE: 260929-X5C8\nNOTES:\nbuy milk\n\nI hope this helps! Let me know if you need more.",
+     "buy milk"),
+    ("Team standup | ✓\nNOTES:\nbuy milk\nNote: row 2 was hard to read", "buy milk"),
+])
+def test_the_models_own_remarks_are_never_kept_as_notes(reply, notes):
+    got = local_list.parse(reply, None)
+    assert got.notes == notes and [(r.row, r.mark) for r in got.rows] == [(1, "done")]
+
+
+def test_a_leading_note_from_the_model_keeps_the_rows():
+    got = local_list.parse("Note: the photo is a bit blurry.\nTeam standup | ✓\nDentist | X\nCODE: 260929-X5C8", None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "done"), (2, "drop")] and got.notes == ""
+
+
+def test_a_separator_inside_a_task_never_changes_its_mark():
+    got = local_list.parse("1. Move → garage → empty\n2. B → ✓", None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "none"), (2, "done")]
+    got = local_list.parse("Fix X-ray | billing | ✓\nB | X", None)
+    assert [(r.row, r.mark, r.note) for r in got.rows] == [(1, "done", ""), (2, "drop", "")]
+
+
+@pytest.mark.parametrize("words", ["not crossed", "no X", "x?", "maybe a check", "check mark? maybe",
+                                   "partially checked", "faint check mark", "a v-shaped tick"])
+def test_hedged_or_negated_mark_words_are_unclear(words):
+    [row] = local_list.parse(f"A | {words}", None).rows
+    assert (row.mark, row.confidence, row.note) == ("note", local_list.UNSURE, "unclear")
+
+
+def test_words_for_none_are_none():
+    got = local_list.parse("A | ✓\nCODE: unclear\nWIN: (nothing written)\nNOTES: (none)", None)
+    assert (got.label_code, got.win, got.notes) == (None, "", "")
+    assert local_list.parse("A | ✓\nCODE: illegible.", None).label_code is None
+    assert local_list.parse("A | ✓\nCODE: MESR", None).label_code == "MESR"  # its last 4 still find a ticket
+
+
+def test_with_no_code_line_task_words_are_never_the_code():
+    assert local_list.parse("Call 555123-ABCD about invoice | ✓", None).label_code is None
+    assert local_list.parse("Team | ✓\nThe code is #260929-X5C8.", None).label_code == "260929-X5C8"
+
+
+def test_a_row_with_no_printed_number_never_takes_another_rows():
+    got = local_list.parse("Water plants | ✓ | 3\nPay bill | empty | 1\nCall mom | X", None)
+    assert sorted((r.row, r.mark) for r in got.rows) == [(1, "none"), (2, "drop"), (3, "done")]
+
+
+@pytest.mark.parametrize("style", ["bullet_journal", "planner"])
+def test_an_odd_mark_is_never_one_of_their_notes(style):
+    marks = effective({"mark_style": style})
+    [row] = local_list.parse("A | other: circle", marks).rows
+    assert scan._resolve(row.model_dump(), marks) == ("note", None, False)  # unclear: changes nothing, named

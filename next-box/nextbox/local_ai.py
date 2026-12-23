@@ -369,10 +369,10 @@ def _read_back(content: str, marks: list[dict] | None, with_tasks: bool) -> Read
 NO_NOTES, NO_WIN = "no notes", "no win"  # what LIST_ASK has call 1 write when there are none
 
 
-def _said(content: str, marks: list[dict] | None) -> Reading:
+def _said(content: str, marks: list[dict] | None, manifest: list[dict] | None = None) -> Reading:
     """"list": the answer in words, read in code, as a ReadBack marked `local` and each row's task words."""
     try:
-        got = local_list.parse(content, marks)
+        got = local_list.parse(content, marks, manifest)
     except Exception:  # never expected: parse reads any text. Its words could quote the reply: never shown
         raise ReadBackFailed(BAD_REPLY) from None
     if not got.rows and not got.label_code and not got.shaped:
@@ -402,7 +402,8 @@ def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict],
     model = (settings.local_vision_model or "").strip()
     wait = timeout if timeout is not None else (THINK_TIMEOUT if chosen_way == THINK else TIMEOUT)
     if chosen_way == LIST and local_list.mark_names(marks) is not None:
-        return _said(_chat(settings, model, plain_body(model, marks, image, manifest), transport, wait, raw), marks)
+        return _said(_chat(settings, model, plain_body(model, marks, image, manifest), transport, wait, raw), marks,
+                     manifest)
     if chosen_way in (LIST, TWO_STEP):  # LIST: two of the person's marks would share a name (never a preset's)
         listed = _chat(settings, model, list_body(model, marks, image, manifest), transport, wait, raw)
         content = _chat(settings, model, convert_body(model, marks, manifest, listed), transport, wait, raw)

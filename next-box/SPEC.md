@@ -526,9 +526,13 @@ tables. See §16.
      not complete: the one before it is used). Words map to the person's own mark in code (`which` for custom
      marks; ✓/check/tick/V is Simple's done, X/✗/cross/struck its drop, a right arrow its move, empty/blank/
      nothing no mark); `other: …` or anything else (an up arrow, a circle) is a "note" below 0.5 with the kind in
-     `RowMark.note` (an unclear mark: it changes nothing). Rows with `no box` (calendar events) are left out and
-     the rest numbered 1, 2, 3... top to bottom, as the ticket's manifest numbers its rows (only rows with a box
-     are on it); the model's words are trusted, so an event it calls `empty` is a row with no mark. The model
+     `RowMark.note` (an unclear mark: it changes nothing, `which` = `scan.NOT_THEIRS`, never one of their notes);
+     hedged or negated words ("maybe a check", "not crossed", "x?") are unclear too. The label's key ("✓ done")
+     and a header row with any extra column are never rows; the model's own remarks ("Note: …", "I hope this
+     helps") are never notes. Rows with `no box` (calendar events) are left out. When the ticket is known, rows are
+     lined up with its manifest by their words (a row it can't place is left out); otherwise a printed number, or
+     the model's own list number less the `no box` rows listed before it, or the one after the row before, so a
+     line it can't read never moves the rows after it. A row read twice keeps its last reading. The model
      gives no confidence: a clear name is `local_list.CLEAR` (0.8), a name found inside other words `LIKELY`
      (0.6), anything else `UNSURE` (0.4), and the marks wait for the person anyway (below). An answer with no
      rows, no code and none of the CODE/WIN/NOTES lines is `local_ai.BAD_REPLY`; the answer is never logged. If

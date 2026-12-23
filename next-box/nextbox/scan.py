@@ -36,6 +36,7 @@ Mark = Literal["done", "tomorrow", "drop", "note", "none"]
 
 # Why a row read from the photo changed nothing (record["ignored"][...]["reason"]).
 NOT_ON_LABEL, DUPLICATE_ROW = "not on this label", "duplicate row"
+NOT_THEIRS = -1  # `which` for a mark that's none of the person's (the local AI's "other"): never sure
 ALREADY_DONE, ALREADY_MOVED, READ_BEFORE = "already done", "already moved", "read before"
 NEWER_TASK = "deleted since printed"  # the row's task was deleted; a newer task has its old id
 # A "note" that isn't one of their notes, or a note and a delete that disagree (also the note on a held row that
@@ -506,6 +507,8 @@ def _resolve(rm: dict, marks: list[dict]) -> tuple[str, dict | None, bool]:
     mark, which = rm["mark"], rm.get("which") or 0
     if mark == "none":
         return "none", None, True
+    if which == NOT_THEIRS:  # an odd mark: never one of their notes, however few notes they have
+        return ("note" if mark not in CHANGES else mark), None, False
     if isinstance(which, int) and 1 <= which <= len(marks):
         own = marks[which - 1]
         if own["action"] == mark:
