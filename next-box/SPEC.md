@@ -525,8 +525,11 @@ tables. See §16.
    - **A local AI's marks wait for the person.** Every ReadBack from `local_ai` is marked `local` (a field never
      dumped), the scan keeps `read_by: "local"`, and `scan._match` puts every mark it read in
      `needs_confirmation` (pending: the same Confirm/Skip as a row below 0.7), however sure it says it is, also
-     when it's picked for another ticket (relabel). `NEXTBOX_LOCAL_AUTO_APPLY=1` lets its sure ✓ and → apply as
-     the cloud's do (drops and rows below 0.7 still wait). The cloud's readings are unchanged.
+     when it's picked for another ticket (relabel) or read again (Try again). `NEXTBOX_LOCAL_AUTO_APPLY=1` lets its
+     sure ✓ and → apply as the cloud's do (drops and rows below 0.7 still wait). The cloud's readings keep
+     `read_by: "anthropic"` and apply as before; a scan from before 2.5.0 has no `read_by` (it can't say which AI
+     read it), so when it's picked for a ticket its marks wait like a local AI's. Two-step's call 1 writes "no
+     notes" / "no win" when there are none: if call 2 copies them, they're read as empty (no journal page).
    - `nextbox snap try PHOTO [--marks mine|simple|<preset>]`: reads one photo with the configured AI and prints
      which AI read it (cloud or local, the model) and how many seconds it took, the ticket code, each row with
      its mark and confidence, the notes and the win. With the local AI it says the way it read and, for `rows`

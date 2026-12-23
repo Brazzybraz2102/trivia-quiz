@@ -240,7 +240,7 @@ CONVERT = """You can't see the photo this time. Below are the instructions that 
 to-do label, then what was written down from that photo. Fill in the reply from what was written down,
 following the same instructions: one entry per task row it lists, in its order, with the row's task words (in
 "task"), its mark and how sure it was (lower the confidence where it wasn't sure). Don't add rows it doesn't
-list, and copy its notes and win as written.
+list, and copy its notes and win as written (empty where it says there are none).
 
 THE INSTRUCTIONS:
 {prompt}
@@ -346,6 +346,15 @@ def _read_back(content: str, marks: list[dict] | None, with_tasks: bool) -> Read
         raise ReadBackFailed(BAD_REPLY) from None
 
 
+NO_NOTES, NO_WIN = "no notes", "no win"  # what LIST_ASK has call 1 write when there are none
+
+
+def _written(text: str, none_words: str) -> str:
+    """`text`, or "" when it's only the words for none (or "none"), however it's capitalised or punctuated."""
+    bare = text.strip().strip("\"'.").strip().lower()
+    return "" if bare in (none_words, "none") else text
+
+
 def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict], *, strategy: str | None = None,
          transport: httpx.BaseTransport | None = None, timeout: float | None = None) -> Reading:
     """Read one photo with the local AI, the way NEXTBOX_LOCAL_READ says (or `strategy`, for --compare). Every
@@ -361,7 +370,11 @@ def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict],
     if chosen_way == TWO_STEP:
         listed = _chat(settings, model, list_body(model, marks, image, manifest), transport, wait)
         content = _chat(settings, model, convert_body(model, marks, manifest, listed), transport, wait)
-        return _read_back(content, marks, with_tasks=True)
+        got = _read_back(content, marks, with_tasks=True)
+        # Call 2 can copy LIST_ASK's "no notes" / "no win" as if they were handwriting: that's nothing written.
+        rb = got.read_back
+        return got._replace(read_back=rb.model_copy(update={"notes": _written(rb.notes, NO_NOTES),
+                                                            "win": _written(rb.win, NO_WIN)}))
     if chosen_way == ROWS:
         return _read_back(_chat(settings, model, rows_body(model, marks, image, manifest), transport, wait),
                           marks, with_tasks=True)

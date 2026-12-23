@@ -692,13 +692,90 @@ def test_who_read_it_decides_whether_a_sure_mark_waits(ctx, todo, local, auto, a
         b"img", "image/jpeg")
     assert len(rec["applied"]) == int(applies) and len(rec["needs_confirmation"]) == int(not applies)
     assert (("close", label["manifest"][0]["task_id"]) in todo.calls) == applies
-    assert rec.get("read_by") == ("local" if local else None)  # a cloud reading's record is as before
+    assert rec.get("read_by") == ("local" if local else "anthropic")
     assert "local" not in rec["vision"]
     if not applies:
         assert rec["needs_confirmation"][0]["status"] == "pending"
 
 
 # ------------------------------------------------------------------ nextbox snap try --compare
+@pytest.mark.parametrize("read_by, auto, applies", [(None, False, False), (None, True, True), ("local", False, False),
+                                                    ("anthropic", False, True)])
+def test_a_scan_from_before_2_5_picked_for_a_ticket_waits_too(ctx, todo, read_by, auto, applies):
+    # A 2.4 scan waiting for its ticket has no read_by: it may have been the local AI's, so its marks wait.
+    from nextbox import jobs
+    label = jobs.print_today(ctx)
+    ctx.settings.local_auto_apply = auto
+    rec = scan.scan_photo(ctx, lambda image, media, manifest: ReadBack(
+        label_code=None, rows=[{"row": 1, "mark": "done", "confidence": 0.98}]), b"img", "image/jpeg")
+    assert rec["label_id"] is None and rec["candidates"]
+    with ctx.store.edit_scan(rec["id"]) as old:
+        old.pop("read_by", None)
+        if read_by:
+            old["read_by"] = read_by
+    rec = scan.relabel(ctx, rec["id"], label["id"])
+    assert len(rec["applied"]) == int(applies) and len(rec["needs_confirmation"]) == int(not applies)
+    assert (("close", label["manifest"][0]["task_id"]) in todo.calls) == applies
+
+
+def test_a_local_reading_tried_again_still_waits(ctx, monkeypatch):
+    ctx, sam, label, seen = held_site(ctx, monkeypatch)
+    good = local_ai._transport
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, status=500))
+    rec = sam.post("/scan", data={"label_id": label["id"]}, files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec["status"] == "failed" and rec["journal_id"]
+    before = open_tasks(sam)
+    monkeypatch.setattr(local_ai, "_transport", good)
+    rec = sam.post(f"/scan/{rec['id']}/retry").json()
+    assert "status" not in rec and rec["read_by"] == "local" and rec["label_id"] == label["id"]
+    assert rec["applied"] == [] and [p["status"] for p in rec["needs_confirmation"]] == ["pending"] * 2
+    assert open_tasks(sam) == before == ["Call the vet", "Feed the cat"]
+
+
+def test_nextbox_scan_with_the_local_ai_holds_its_marks(tmp_path, monkeypatch, capsys):
+    picture = snap_env(tmp_path, monkeypatch, NEXTBOX_DRY_RUN="1")
+    assert cli.main(["add", "Feed the cat today"]) == 0 and cli.main(["today"]) == 0
+    [ticket] = rows(tmp_path, "tickets")
+    reply = json.dumps({"label_code": ticket["id"], "notes": "", "win": "",
+                        "rows": [{"row": 1, "task": TASKS[0], "mark": "done", "confidence": 0.98}]})
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], reply=reply))
+    capsys.readouterr()
+    assert cli.main(["scan", str(picture)]) == 0
+    out = capsys.readouterr().out
+    rec = json.loads(out[:out.rindex("}") + 1])
+    assert rec["read_by"] == "local" and rec["label_id"] == ticket["id"] and rec["applied"] == []
+    assert [p["status"] for p in rec["needs_confirmation"]] == ["pending"]
+    assert f"1 item(s) need you: nextbox confirm {rec['id']}" in out
+    assert [t["done_at"] for t in rows(tmp_path, "tasks")] == [None]  # still open
+
+
+EMPTY_LISTED = LISTED.replace("Notes: Called the bank. [ ] buy stamps\nWin: Finished the taxes", "no notes\nno win")
+
+
+@pytest.mark.parametrize("notes, win", [("no notes", "no win"), ("No notes.", '"No win"'), ("none", "None")])
+def test_two_step_never_keeps_the_words_for_no_notes_or_no_win(tmp_path, notes, win):
+    # Call 1 writes "no notes" / "no win" when there are none (LIST_ASK); call 2 may copy them as if handwritten.
+    got, _ = read_with(tmp_path, "two-step", reply=json.dumps({**GOOD_WITH_TASKS, "notes": notes, "win": win}),
+                       listed=EMPTY_LISTED)
+    assert (got.read_back.notes, got.read_back.win) == ("", "") and got.read_back.local is True
+    assert got.read_back.rows == ReadBack.model_validate(GOOD).rows and got.tasks == TASKS
+    # Handwriting that only starts like them is kept as written.
+    kept = {**GOOD_WITH_TASKS, "notes": "No notes from the meeting yet", "win": "no wine today"}
+    got, _ = read_with(tmp_path, "two-step", reply=json.dumps(kept))
+    assert (got.read_back.notes, got.read_back.win) == (kept["notes"], kept["win"])
+
+
+def test_two_step_s_words_for_none_keep_no_journal_page_with_journal_mode_off(ctx, monkeypatch):
+    ctx, sam, label, seen = held_site(ctx, monkeypatch)
+    assert sam.patch("/settings", json={"journal_mode": False}).status_code == 200
+    reply = json.dumps({"label_code": label["id"], "notes": "no notes", "win": "no win",
+                        "rows": [{"row": 1, "task": TASKS[0], "mark": "done", "confidence": 0.98}]})
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, reply=reply, listed=EMPTY_LISTED))
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec["label_id"] == label["id"] and "journal_id" not in rec
+    assert rows(ctx.settings.data_dir, "journal") == [] and rows(ctx.settings.data_dir, "wins") == []
+
+
 def test_snap_try_compare_reads_every_way_and_changes_nothing(tmp_path, monkeypatch, capsys):
     picture = snap_env(tmp_path, monkeypatch)
     seen: list = []

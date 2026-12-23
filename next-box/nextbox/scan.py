@@ -31,6 +31,7 @@ from .providers.base import TaskNotFound
 
 CONFIDENCE_THRESHOLD = 0.7
 LOCAL_READ = "local"  # a scan's read_by when the local AI read it (nextbox/local_ai.py)
+CLOUD_READ = "anthropic"  # ... and when Anthropic's AI read it. A scan from before 2.5.0 has none (see _match)
 Mark = Literal["done", "tomorrow", "drop", "note", "none"]
 
 # Why a row read from the photo changed nothing (record["ignored"][...]["reason"]).
@@ -527,7 +528,9 @@ def _match(ctx: Context, record: dict, label: dict, rows: list[dict], *, hold_al
     seen: set[int] = set()
     threshold = float(ctx.prefs.get("confidence", CONFIDENCE_THRESHOLD))
     auto_apply = bool(ctx.prefs.get("auto_apply", True))
-    local_held = record.get("read_by") == LOCAL_READ and not getattr(ctx.settings, "local_auto_apply", False)
+    # A scan from before 2.5.0 (no read_by) doesn't say which AI read it: held as a local AI's, in case it was one.
+    local_held = (record.get("read_by", LOCAL_READ) != CLOUD_READ
+                  and not getattr(ctx.settings, "local_auto_apply", False))
     marks = record.get("marks") or mark_styles.effective(ctx.prefs)
     record.setdefault("noted", [])
     for rm in rows:
@@ -628,10 +631,8 @@ def _read(ctx: Context, record: dict, result: ReadBack, image: bytes, hint: dict
     read = _find_label(ctx, result.label_code, None) if result.label_code else None
     label, hold_all = hint or read, False
     record["label_code_read"] = result.label_code
-    if result.local:  # a local AI read it: its marks wait for the person (_match), here and if it's relabelled
-        record["read_by"] = LOCAL_READ
-    else:
-        record.pop("read_by", None)  # read again (Try again) by the cloud
+    # A local AI's marks wait for the person (_match), here and if it's relabelled; the cloud's don't.
+    record["read_by"] = LOCAL_READ if result.local else CLOUD_READ
     # Raw read-back, for debugging misreads. Not the notes or the win: those are private to the journal.
     record["vision"] = result.model_dump(exclude={"notes", "win"})
     for r in record["vision"].get("rows", []):
