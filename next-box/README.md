@@ -482,22 +482,30 @@ try it with `snap try` first.
 
 **How it reads (`NEXTBOX_LOCAL_READ`).** A small model asked for the whole answer as JSON in one go tends to
 lose its place down the rows (and says it's sure anyway); asked in plain words to say each row's task and then
-its mark, it does much better. So there are four ways, and you can pick one in `.env`:
-- `two-step` (the default): it first writes a plain list (each row's task words and mark, the code, the notes,
-  the win) from the photo, then a second, text-only step turns that list into Next Box's answer. About twice as
-  slow as one step.
+its mark, it does much better. So there are five ways, and you can pick one in `.env`:
+- `list` (the default, since 2.5.1): one plain question with the photo, like you'd ask it in a chat: each row's
+  task name and the mark in its box (check mark, X, arrow, empty or no box), then the code, the win and the
+  notes. Next Box reads the answer itself, so there's no second step to get it wrong. Rows with no box (calendar
+  events) are skipped. The model doesn't say how sure it is, so a clear mark shows as 80% sure and anything odd
+  (an up arrow, a circle) as an unclear note that changes nothing. Your own marks work too: the question names
+  each of them ("X", ">", "slash", "dot"...).
+- `two-step`: it first writes a plain list (each row's task words and mark, the code, the notes, the win) from
+  the photo, then a second, text-only step turns that list into Next Box's answer. About twice as slow as one
+  step.
 - `rows`: one step, but it writes each row's task words before its mark.
 - `direct`: one step, the answer as it is (how 2.4 read).
 - `think`: like `direct`, with the model's thinking on (slower; Snap waits up to 5 minutes).
 
 The task words only keep the model on track: Next Box drops them straight away and never keeps them.
-`snap try` shows them, so you can see where it was on the label. To see all four on your own photo:
+`snap try` shows them, so you can see where it was on the label. To see all five on your own photo:
 ```
 .venv/bin/nextbox snap try ~/Pictures/journal-page.jpg --compare
 ```
 It prints each way's seconds, code and rows ("Row 3: Dentist — done, 95% sure"), and changes nothing. Add
 `--with-cloud` to read it with Anthropic's AI too, as a baseline (only with `ANTHROPIC_API_KEY`, and it says
 first that the photo goes to Anthropic). Then set the best one, e.g. `NEXTBOX_LOCAL_READ=rows`, and restart.
+Something read wrong? Add `--raw` (with or without `--compare`): it also prints what the local AI answered, word
+for word, on your screen only (never saved or logged), so you can copy it into a bug report.
 
 **A local AI's marks wait for you.** However sure it says it is, every mark the local AI reads waits on the Snap
 screen for Confirm or Skip, like a mark Snap isn't sure of. Once you trust it, add `NEXTBOX_LOCAL_AUTO_APPLY=1`

@@ -10,11 +10,18 @@ refused. The address (`NEXTBOX_LOCAL_AI_URL`) must be http(s) to this computer (
 network address (10.x, 172.16-31.x, 192.168.x, fc00::/7); anything else is refused before a photo is sent.
 
 How it reads (`NEXTBOX_LOCAL_READ`, `STRATEGIES`; SPEC §8.8). A small model asked for the whole read-back as JSON in
-one go, thinking off, loses its place down the rows and says it's sure anyway; asked in plain words to say each
-row's task and then its mark, it gets them right. So:
-- "two-step" (the default): call 1 sends the photo with build_prompt's text and asks for a plain list (each row's
-  task words and mark, the code, the notes, the win), no `format`; call 2, text only (no photo), turns that list
-  into the reply format (with each row's task words, `rows_schema`).
+one go, thinking off, loses its place down the rows and says it's sure anyway; even asked for a plain list and then
+for JSON made from it, the second (text only) call got every ✓ wrong. Asked one plain question in plain words, it
+read every mark right. So:
+- "list" (the default): one call, the photo and `local_list.list_prompt` (build_prompt's rules where they still
+  apply, the person's marks by short names, the answer as "task words | mark" lines and CODE/WIN/NOTES lines), no
+  `format`; the answer is read in code (`local_list.parse`), never by a second AI call. The model says nothing
+  about how sure it is: each mark gets a fixed confidence (`local_list.CLEAR`, `LIKELY`, `UNSURE`). Every mark the
+  person can pick has a name, so custom marks read this way too; in the one case two would share a name it reads
+  two-step instead (`local_list.mark_names`).
+- "two-step": call 1 sends the photo with build_prompt's text and asks for a plain list (each row's task words and
+  mark, the code, the notes, the win), no `format`; call 2, text only (no photo), turns that list into the reply
+  format (with each row's task words, `rows_schema`).
 - "rows": one call, the reply format with a "task" (the row's printed words) before each row's "mark".
 - "direct": one call, the reply format as it is (what Next Box did before 2.5.0).
 - "think": like direct, with the model's thinking on (and a longer wait).
@@ -23,7 +30,8 @@ The task words only keep the model on track: they're dropped before the ReadBack
 holds its marks for the person (scan._match) unless NEXTBOX_LOCAL_AUTO_APPLY=1.
 
 Only when someone taps Read back (or the owner runs `nextbox snap try`): never automatic. Neither what was sent
-nor what came back (either call's) is logged or kept here. The one other contact is `nextbox doctor` asking which models it has
+nor what came back (any call's) is logged or kept here; only `nextbox snap try --raw` prints a reply, on the
+owner's own screen. The one other contact is `nextbox doctor` asking which models it has
 (GET /api/tags, `list_models`: no photo, no model loaded), which the tray runs at start and every 10 minutes.
 """
 from __future__ import annotations
@@ -37,6 +45,7 @@ from typing import NamedTuple
 
 import httpx
 
+from . import local_list
 from .config import shown_url
 from .marks import one_line
 from .scan import ReadBack, ReadBackFailed, VisionFn, build_prompt, reply_format
@@ -46,17 +55,17 @@ DEFAULT_URL = "http://127.0.0.1:11434"  # Ollama on this computer
 TIMEOUT = 120.0  # seconds: a local model on a home graphics card is slower than the cloud
 THINK_TIMEOUT = 300.0  # "think": the model thinks first, which takes longer
 # How the local AI reads a photo (NEXTBOX_LOCAL_READ), in the order `nextbox snap try --compare` tries them.
-DIRECT, ROWS, TWO_STEP, THINK = "direct", "rows", "two-step", "think"
-STRATEGIES = (DIRECT, ROWS, TWO_STEP, THINK)
-DEFAULT_READ = TWO_STEP  # the closest to asking it by hand, which read every mark right
+LIST, DIRECT, ROWS, TWO_STEP, THINK = "list", "direct", "rows", "two-step", "think"
+STRATEGIES = (LIST, DIRECT, ROWS, TWO_STEP, THINK)
+DEFAULT_READ = LIST  # asking it by hand, in these words, read every mark right; the answer is read in code
 TASK_CHARS = 60  # a row's task words: enough to keep the model's place, never kept
-LIST_TOKENS = 4096  # call 1 of two-step: a plain list is short; a model that rambles on is cut off here
+LIST_TOKENS = 4096  # "list" and call 1 of two-step: a plain list is short; a model that rambles on is cut off here
 TAGS_TIMEOUT = 5.0  # doctor's "does it answer?" (GET /api/tags) never waits long
 
 # What Snap (and doctor, and `nextbox snap try`) say when the local AI is set up wrong: one sentence each.
 UNKNOWN_AI = "NEXTBOX_AI must be anthropic or local; fix it in .env, then restart Next Box."
-UNKNOWN_READ = ("NEXTBOX_LOCAL_READ must be two-step, rows, direct or think; fix it in .env (or delete the line), "
-                "then restart Next Box.")
+UNKNOWN_READ = ("NEXTBOX_LOCAL_READ must be list, two-step, rows, direct or think; fix it in .env (or delete the "
+                "line), then restart Next Box.")
 HOSTED_REFUSED = ("A hosted Next Box can't reach a local AI on your home network, so Snap is off: delete "
                   "NEXTBOX_AI=local in your host's environment settings, then redeploy.")
 NO_MODEL = ("Snap is set to use a local AI but no model is named: set NEXTBOX_LOCAL_VISION_MODEL in .env, "
@@ -91,7 +100,7 @@ def uses_local(settings) -> bool:
 
 
 def read_strategy(settings) -> str:
-    """How the local AI reads a photo (NEXTBOX_LOCAL_READ): one of STRATEGIES, two-step unless set; else as typed."""
+    """How the local AI reads a photo (NEXTBOX_LOCAL_READ): one of STRATEGIES, list unless set; else as typed."""
     return (getattr(settings, "local_read", "") or DEFAULT_READ).strip().lower()
 
 
@@ -281,6 +290,14 @@ def list_body(model: str, marks: list[dict] | None, image: bytes, manifest: list
                           "images": [_b64(image)]}]}
 
 
+def plain_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict]) -> dict:
+    """"list": one call, the photo and local_list.list_prompt; no format, no thinking, so it answers in words."""
+    return {"model": model, "stream": False, "think": False,
+            "options": {"temperature": 0, "num_predict": LIST_TOKENS},
+            "messages": [{"role": "user", "content": local_list.list_prompt(marks, manifest),
+                          "images": [_b64(image)]}]}
+
+
 def convert_body(model: str, marks: list[dict] | None, manifest: list[dict], reading: str) -> dict:
     """"two-step", call 2: text only (no photo), call 1's list turned into the reply format with task words."""
     return {"model": model, "stream": False, "think": False, "format": rows_schema(marks),
@@ -295,14 +312,15 @@ def _transport() -> httpx.BaseTransport | None:
 
 
 class Reading(NamedTuple):
-    """One photo read by the local AI: the ReadBack (marked `local`) and, for "rows" and "two-step", each row's
-    task words in the same order (None for the others). The words are for `nextbox snap try`'s screen only."""
+    """One photo read by the local AI: the ReadBack (marked `local`) and, for "list", "rows" and "two-step", each
+    row's task words in the same order (None for the others). The words are for `nextbox snap try`'s screen only."""
     read_back: ReadBack
     tasks: list[str] | None
 
 
-def _chat(settings, model: str, body: dict, transport, timeout: float) -> str:
-    """One POST /api/chat, pinned to the checked address; the reply's text. Never logged."""
+def _chat(settings, model: str, body: dict, transport, timeout: float, raw: list[str] | None = None) -> str:
+    """One POST /api/chat, pinned to the checked address; the reply's text. Never logged. `raw` (`nextbox snap try
+    --raw` only) gets the reply's text as it came, even one Next Box can't use."""
     try:  # afresh: the name may point elsewhere now
         where, headers, extensions = _request((settings.local_ai_url or DEFAULT_URL).strip(), "/api/chat")
     except ValueError as exc:
@@ -325,6 +343,8 @@ def _chat(settings, model: str, body: dict, transport, timeout: float) -> str:
         content = r.json()["message"]["content"]
     except Exception:
         raise ReadBackFailed(BAD_REPLY) from None
+    if raw is not None and isinstance(content, str):
+        raw.append(content)
     if not isinstance(content, str) or not content.strip():
         raise ReadBackFailed(BAD_REPLY)
     return content
@@ -349,6 +369,18 @@ def _read_back(content: str, marks: list[dict] | None, with_tasks: bool) -> Read
 NO_NOTES, NO_WIN = "no notes", "no win"  # what LIST_ASK has call 1 write when there are none
 
 
+def _said(content: str, marks: list[dict] | None) -> Reading:
+    """"list": the answer in words, read in code, as a ReadBack marked `local` and each row's task words."""
+    try:
+        got = local_list.parse(content, marks)
+    except Exception:  # never expected: parse reads any text. Its words could quote the reply: never shown
+        raise ReadBackFailed(BAD_REPLY) from None
+    if not got.rows and not got.label_code and not got.shaped:
+        raise ReadBackFailed(BAD_REPLY) from None
+    return Reading(ReadBack(label_code=got.label_code, rows=got.rows, notes=got.notes, win=got.win, local=True),
+                   got.tasks)
+
+
 def _written(text: str, none_words: str) -> str:
     """`text`, or "" when it's only the words for none (or "none"), however it's capitalised or punctuated."""
     bare = text.strip().strip("\"'.").strip().lower()
@@ -356,9 +388,11 @@ def _written(text: str, none_words: str) -> str:
 
 
 def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict], *, strategy: str | None = None,
-         transport: httpx.BaseTransport | None = None, timeout: float | None = None) -> Reading:
+         transport: httpx.BaseTransport | None = None, timeout: float | None = None,
+         raw: list[str] | None = None) -> Reading:
     """Read one photo with the local AI, the way NEXTBOX_LOCAL_READ says (or `strategy`, for --compare). Every
-    problem is a ReadBackFailed with one plain sentence that never quotes a reply."""
+    problem is a ReadBackFailed with one plain sentence that never quotes a reply. `raw` (`nextbox snap try --raw`,
+    the owner's own screen only) gets each reply's text as it came."""
     chosen_way = strategy or read_strategy(settings)
     problem = (setup_problem(settings, strategy_too=strategy is None) if uses_local(settings) else UNKNOWN_AI)
     if problem:
@@ -367,19 +401,21 @@ def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict],
         raise ReadBackFailed(UNKNOWN_READ)
     model = (settings.local_vision_model or "").strip()
     wait = timeout if timeout is not None else (THINK_TIMEOUT if chosen_way == THINK else TIMEOUT)
-    if chosen_way == TWO_STEP:
-        listed = _chat(settings, model, list_body(model, marks, image, manifest), transport, wait)
-        content = _chat(settings, model, convert_body(model, marks, manifest, listed), transport, wait)
+    if chosen_way == LIST and local_list.mark_names(marks) is not None:
+        return _said(_chat(settings, model, plain_body(model, marks, image, manifest), transport, wait, raw), marks)
+    if chosen_way in (LIST, TWO_STEP):  # LIST: two of the person's marks would share a name (never a preset's)
+        listed = _chat(settings, model, list_body(model, marks, image, manifest), transport, wait, raw)
+        content = _chat(settings, model, convert_body(model, marks, manifest, listed), transport, wait, raw)
         got = _read_back(content, marks, with_tasks=True)
         # Call 2 can copy LIST_ASK's "no notes" / "no win" as if they were handwriting: that's nothing written.
         rb = got.read_back
         return got._replace(read_back=rb.model_copy(update={"notes": _written(rb.notes, NO_NOTES),
                                                             "win": _written(rb.win, NO_WIN)}))
     if chosen_way == ROWS:
-        return _read_back(_chat(settings, model, rows_body(model, marks, image, manifest), transport, wait),
+        return _read_back(_chat(settings, model, rows_body(model, marks, image, manifest), transport, wait, raw),
                           marks, with_tasks=True)
     body = chat_body(model, marks, image, manifest, think=chosen_way == THINK)
-    return _read_back(_chat(settings, model, body, transport, wait), marks, with_tasks=False)
+    return _read_back(_chat(settings, model, body, transport, wait, raw), marks, with_tasks=False)
 
 
 def local_vision(settings, marks: list[dict] | None = None, *, transport: httpx.BaseTransport | None = None,

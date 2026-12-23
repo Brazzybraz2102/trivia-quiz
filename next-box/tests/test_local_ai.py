@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from conftest import dump, rows, tiny_jpeg
-from nextbox import cli, doctor, local_ai, scan, server
+from nextbox import cli, doctor, local_ai, local_list, scan, server
 from nextbox.auth import Accounts
 from nextbox.config import PROJECT_DIR, Settings, load_settings
 from nextbox.marks import effective
@@ -35,6 +35,15 @@ GOOD_WITH_TASKS = {**GOOD, "rows": [{"row": r["row"], "task": t, **{k: v for k, 
 LISTED = ("1. Quetzal invoice: a check mark in the box, sure\n2. Zebra feeding: an arrow, fairly sure\n"
           "3. Walrus dentist: empty box, circled\nCode: 261216-AB12\nNotes: Called the bank. [ ] buy stamps\n"
           "Win: Finished the taxes")
+# What "list" (the default) answers: one "task words | mark" line per row, then the code, the win and the notes.
+SAID = ("Quetzal invoice | check mark\nZebra feeding | arrow\nWalrus dentist | other: circled\nCODE: 261216-AB12\n"
+        "WIN: Finished the taxes\nNOTES:\nCalled the bank.\n[ ] buy stamps")
+# SAID read in code: no confidence from the model, so a fixed one per mark (local_list.CLEAR, UNSURE).
+GOOD_SAID = {"label_code": "261216-AB12",
+             "rows": [{"row": 1, "mark": "done", "confidence": 0.8, "note": ""},
+                      {"row": 2, "mark": "tomorrow", "confidence": 0.8, "note": ""},
+                      {"row": 3, "mark": "note", "confidence": 0.4, "note": "circled"}],
+             "notes": "Called the bank.\n[ ] buy stamps", "win": "Finished the taxes"}
 
 
 def local_settings(tmp_path, **kw) -> Settings:
@@ -47,10 +56,11 @@ def asks_for_tasks(body: dict) -> bool:
     return "task" in body.get("format", {}).get("properties", {}).get("rows", {}).get("items", {}).get("properties", {})
 
 
-def ollama(seen: list, reply=None, status=200, tags=(MODEL,), listed=None):
+def ollama(seen: list, reply=None, status=200, tags=(MODEL,), listed=None, said=None):
     """A stand-in Ollama: answers /api/tags with `tags`, and /api/chat with `reply` (JSON text in message.content)
-    when asked for a format (GOOD, or GOOD_WITH_TASKS when the format asks for task words), or with `listed` (LISTED)
-    when asked in words (call 1 of "two-step")."""
+    when asked for a format (GOOD, or GOOD_WITH_TASKS when the format asks for task words), with `listed` (LISTED)
+    when asked in words by call 1 of "two-step", and with `said` (SAID; else `reply`, when given) when asked in
+    words by "list"."""
     def handle(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.url.path == "/api/tags":
@@ -58,7 +68,9 @@ def ollama(seen: list, reply=None, status=200, tags=(MODEL,), listed=None):
         if status != 200:
             return httpx.Response(status, json={"error": f'model "{MODEL}" not found, try pulling it first'})
         body = json.loads(request.content)
-        if "format" not in body:
+        if "format" not in body and not body["messages"][0]["content"].endswith(local_ai.LIST_ASK):
+            content = said if said is not None else reply if reply is not None else SAID
+        elif "format" not in body:
             content = LISTED if listed is None else listed
         elif reply is not None:
             content = reply
@@ -282,11 +294,11 @@ def test_snap_is_ready_with_a_local_ai_and_no_anthropic_key(ctx, monkeypatch):
     assert me["ai_ready"] is False  # the AI helpers stay on Anthropic
     rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
     assert rec.get("status") != "failed" and rec["vision"]["label_code"] == GOOD["label_code"]
-    assert [r["mark"] for r in rec["vision"]["rows"]] == ["done", "tomorrow", "none"]
-    assert [r.url.path for r in seen] == ["/api/chat", "/api/chat"]  # two-step, the default: a list, then JSON
+    assert [r["mark"] for r in rec["vision"]["rows"]] == ["done", "tomorrow", "note"]
+    assert [r.url.path for r in seen] == ["/api/chat"]  # list, the default: one call, read in code
     # Nothing sent or read is in the event log.
     logged = json.dumps(rows(ctx.settings.data_dir, "events"))
-    assert "Called the bank" not in logged and "printed to-do label" not in logged
+    assert "Called the bank" not in logged and "printed to-do list" not in logged and "Quetzal" not in logged
 
 
 @pytest.mark.parametrize("change, words", [({"local_vision_model": ""}, local_ai.NO_MODEL),
@@ -375,11 +387,12 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     assert out[0].startswith(f"Read by the local AI ({MODEL} at http://127.0.0.1:11434) in ")
     assert out[0].endswith(" seconds.")
     assert "Ticket code: 261216-AB12" in out
-    assert out[1] == "Way of reading: two-step (NEXTBOX_LOCAL_READ; compare them all with --compare)"
-    # Two-step has each row's task words: shown here, on the owner's own screen, and nowhere else.
-    assert "Row 1: Quetzal invoice — done, 93% sure" in out
-    assert "Row 2: Zebra feeding — move to tomorrow, 81% sure" in out
-    assert "Row 3: Walrus dentist — no mark, 60% sure, looks circled" in out
+    assert out[1] == "Way of reading: list (NEXTBOX_LOCAL_READ; compare them all with --compare)"
+    # List has each row's task words: shown here, on the owner's own screen, and nowhere else.
+    assert "Row 1: Quetzal invoice — done, 80% sure" in out
+    assert "Row 2: Zebra feeding — move to tomorrow, 80% sure" in out
+    assert "Row 3: Walrus dentist — note, 40% sure, looks circled" in out
+    assert not any("Raw reply" in line or "| check mark" in line for line in out)  # only with --raw
     assert out[out.index("Notes:") + 1:out.index("Notes:") + 3] == ["  Called the bank.", "  [ ] buy stamps"]
     assert "Win: Finished the taxes" in out
     assert out[-1] == "Nothing was changed: no task, journal page or read-back was saved."
@@ -388,8 +401,7 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     assert after == before and all(after[t] == [] for t in ("tasks", "scans", "journal", "events"))
     assert dump(tmp_path) == everything  # every table, not only those six
     assert files() == on_disk  # and no file was written or changed
-    assert json.loads(seen[0].content)["messages"][0]["content"] == build_prompt(effective(None), []) + \
-        local_ai.LIST_ASK
+    assert json.loads(seen[0].content)["messages"][0]["content"] == local_list.list_prompt(effective(None), [])
 
 
 def test_snap_try_with_the_cloud_says_so(tmp_path, monkeypatch, capsys):
@@ -492,7 +504,8 @@ def test_the_spec_and_readme_describe_it():
     spec = (PROJECT_DIR / "SPEC.md").read_text()
     section = spec.split("## 8. Photo read-back")[1].split("\n## ")[0]
     for words in ("NEXTBOX_AI", "NEXTBOX_LOCAL_AI_URL", "NEXTBOX_LOCAL_VISION_MODEL", "nextbox snap try",
-                  "Hosted refuses it", "The AI helpers (§27) stay", "NEXTBOX_LOCAL_READ", "`two-step` (**the default**)",
+                  "Hosted refuses it", "The AI helpers (§27) stay", "NEXTBOX_LOCAL_READ", "`list` (**the default**)",
+                  "`two-step`", "local_list.parse", "LAST complete block", "`no box`", "`--raw`",
                   "A local AI's marks wait for the person", "NEXTBOX_LOCAL_AUTO_APPLY=1", "`--compare`",
                   "`--with-cloud`"):
         assert words in section, words
@@ -500,7 +513,8 @@ def test_the_spec_and_readme_describe_it():
     readme = (PROJECT_DIR / "README.md").read_text()
     assert "## Snap with a local AI (photos read at home)" in readme and "nextbox snap try" in readme
     local = readme.split("## Snap with a local AI")[1].split("\n## ")[0]
-    for words in ("NEXTBOX_LOCAL_READ", "two-step", "--compare", "--with-cloud", "NEXTBOX_LOCAL_AUTO_APPLY=1"):
+    for words in ("NEXTBOX_LOCAL_READ", "`list` (the default", "two-step", "--compare", "--with-cloud", "--raw",
+                  "NEXTBOX_LOCAL_AUTO_APPLY=1"):
         assert words in local, words
 
 
@@ -520,9 +534,11 @@ def read_with(tmp_path, way, marks=None, manifest=(), **kw):
     return got, bodies(seen)
 
 
-def test_two_step_is_the_default_and_an_unknown_way_is_one_plain_sentence(tmp_path, monkeypatch):
+def test_list_is_the_default_and_an_unknown_way_is_one_plain_sentence(tmp_path, monkeypatch):
     monkeypatch.setenv("NEXTBOX_ENV_FILE", str(tmp_path / "none.env"))
-    assert load_settings().local_read == "two-step" and local_ai.DEFAULT_READ == "two-step"
+    assert load_settings().local_read == "list" and local_ai.DEFAULT_READ == "list"
+    assert Settings().local_read == "list" and local_ai.read_strategy(Settings(local_read="")) == "list"
+    assert local_ai.STRATEGIES[0] == "list"  # first in --compare
     assert load_settings().local_auto_apply is False
     monkeypatch.setenv("NEXTBOX_LOCAL_READ", " Rows ")
     monkeypatch.setenv("NEXTBOX_LOCAL_AUTO_APPLY", "1")
@@ -604,7 +620,8 @@ def test_a_bad_answer_at_either_step_of_two_step_is_one_plain_sentence(tmp_path,
                    LISTED if "format" not in body else json.dumps(GOOD_WITH_TASKS))
         return httpx.Response(200, json={"message": {"role": "assistant", "content": content}})
     with pytest.raises(ReadBackFailed) as err:
-        local_ai.read(local_settings(tmp_path), None, b"x", [], transport=httpx.MockTransport(handle))
+        local_ai.read(local_settings(tmp_path, local_read="two-step"), None, b"x", [],
+                      transport=httpx.MockTransport(handle))
     assert str(err.value) == local_ai.BAD_REPLY
     assert len(seen) == (1 if step == "list" else 2)  # call 1 failing never sends call 2
 
@@ -613,7 +630,8 @@ def test_call_one_of_two_step_failing_says_why_in_one_sentence(tmp_path):
     for status, words in ((404, local_ai.NO_SUCH_MODEL.format(model=MODEL)),
                           (500, local_ai.ERROR_STATUS.format(status=500))):
         with pytest.raises(ReadBackFailed) as err:
-            local_ai.read(local_settings(tmp_path), None, b"x", [], transport=ollama(seen := [], status=status))
+            local_ai.read(local_settings(tmp_path, local_read="two-step"), None, b"x", [],
+                          transport=ollama(seen := [], status=status))
         assert str(err.value) == words and len(seen) == 1
 
 
@@ -628,8 +646,11 @@ def held_site(ctx, monkeypatch, *, way="two-step", confidence=0.98, **settings):
     reply = json.dumps({"label_code": label["id"], "notes": "", "win": "",
                         "rows": [{"row": m["row"], "task": TASKS[i], "mark": "done", "confidence": confidence}
                                  for i, m in enumerate(label["manifest"])]})
+    # "list" answers in words (no confidence: a clear check mark is local_list.CLEAR sure).
+    said = "\n".join(f"{TASKS[i]} | check mark" for i, _ in enumerate(label["manifest"]))
+    said += f"\nCODE: {label['id']}\nWIN: none\nNOTES: none"
     seen: list = []
-    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, reply=reply))
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, reply=reply, said=said))
     return ctx, sam, label, seen
 
 
@@ -648,7 +669,8 @@ def test_a_local_reading_waits_for_the_person_however_sure_it_says_it_is(ctx, mo
     # 98% sure, and still nothing applied: both wait for Confirm/Skip, exactly as a low-confidence row does.
     assert rec["applied"] == [] and open_tasks(sam) == before == ["Call the vet", "Feed the cat"]
     held = rec["needs_confirmation"]
-    assert [(p["mark"], p["status"], p["confidence"], p["note"]) for p in held] == [("done", "pending", 0.98, "")] * 2
+    sure = local_list.CLEAR if way == "list" else 0.98
+    assert [(p["mark"], p["status"], p["confidence"], p["note"]) for p in held] == [("done", "pending", sure, "")] * 2
     assert sam.get("/list").json()["marks_waiting"] == 2
     # The task words the model wrote never reach the read-back, the reply, the events, the logs or the database.
     shown = json.dumps(rec) + json.dumps(sam.get(f"/scan/{rec['id']}").json())
@@ -738,7 +760,8 @@ def test_nextbox_scan_with_the_local_ai_holds_its_marks(tmp_path, monkeypatch, c
     [ticket] = rows(tmp_path, "tickets")
     reply = json.dumps({"label_code": ticket["id"], "notes": "", "win": "",
                         "rows": [{"row": 1, "task": TASKS[0], "mark": "done", "confidence": 0.98}]})
-    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], reply=reply))
+    said = f"{TASKS[0]} | check mark\nCODE: {ticket['id']}\nWIN: none\nNOTES: none"  # list, the default
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], reply=reply, said=said))
     capsys.readouterr()
     assert cli.main(["scan", str(picture)]) == 0
     out = capsys.readouterr().out
@@ -785,18 +808,22 @@ def test_snap_try_compare_reads_every_way_and_changes_nothing(tmp_path, monkeypa
     everything = dump(tmp_path)
     assert cli.main(["snap", "try", str(picture), "--compare", "--marks", "simple"]) == 0
     out = capsys.readouterr().out.splitlines()
-    assert out[0].startswith(f"Reading the photo 4 ways with the local AI ({MODEL} at http://127.0.0.1:11434): "
-                             "direct, rows, two-step, think.")
+    assert out[0].startswith(f"Reading the photo 5 ways with the local AI ({MODEL} at http://127.0.0.1:11434): "
+                             "list, direct, rows, two-step, think. NEXTBOX_LOCAL_READ is list.")
     heads = [line.split(":")[0] for line in out if line.endswith(" seconds")]
-    assert heads == ["direct", "rows", "two-step", "think"]
-    assert out.count("  Ticket code: 261216-AB12") == 4
+    assert heads == ["list", "direct", "rows", "two-step", "think"]
+    assert out.count("  Ticket code: 261216-AB12") == 5
+    assert out.count("  Row 1: Quetzal invoice — done, 80% sure") == 1  # list: its words, read in code
+    assert out.count("  Row 3: Walrus dentist — note, 40% sure, looks circled") == 1
     assert out.count("  Row 1: done, 93% sure") == 2  # direct and think: no task words
     assert out.count("  Row 1: Quetzal invoice — done, 93% sure") == 2  # rows and two-step
     assert out.count("  Row 3: Walrus dentist — no mark, 60% sure, looks circled") == 2
     assert out[-1] == cli.NOTHING_CHANGED and "Called the bank." not in "\n".join(out)
+    assert not any("Raw reply" in line for line in out)  # only with --raw
     sent = bodies(seen)
-    assert len(sent) == 5 and [b["think"] for b in sent] == [False, False, False, False, True]
-    assert [has_image(b) for b in sent] == [True, True, True, False, True]
+    assert len(sent) == 6 and [b["think"] for b in sent] == [False, False, False, False, False, True]
+    assert [has_image(b) for b in sent] == [True, True, True, True, False, True]
+    assert ["format" in b for b in sent] == [False, True, True, False, True, True]
     assert dump(tmp_path) == everything and rows(tmp_path, "events") == []
 
 
@@ -858,3 +885,285 @@ def test_snap_try_with_direct_shows_no_task_words(tmp_path, monkeypatch, capsys)
     monkeypatch.setenv("NEXTBOX_LOCAL_READ", "sideways")
     assert cli.main(["snap", "try", str(picture)]) == 1
     assert capsys.readouterr().err.strip() == local_ai.UNKNOWN_READ
+
+
+# ------------------------------------------------------------------ "list": one plain question, read in code
+# The owner's own photo (2.5.0, qwen3.5:9b on an RTX 5080): a daily label with two calendar events and no boxes
+# ("Trash & recycling pickup", "Farrier visit Barn"), then Team standup ✗, Dentist cleaning ✓, Send invoice → and six
+# ✓. A plain chat asking "the task name and the mark in its box" read every mark right. Its answer ended with the
+# table below, verbatim; the two lists before it (the first wrong, then "Wait — let's re-examine") are written
+# from the owner's description of that answer.
+OWNER_REPLY = """Here are the task rows from top to bottom:
+
+1. **Trash & recycling pickup** → *no box*
+2. **Team standup** → *check mark*
+3. **Dentist cleaning** → *check mark*
+4. **Farrier visit Barn** → *no box*
+5. **! Send invoice to Harbor Supply** → *empty*
+6. **Pick up prescription** → *check mark*
+7. **! Renew vehicle registration overdue 2d** → *check mark*
+8. **! Pay water bill overdue 1d** → *other: up arrow*
+9. **Schedule car inspection moved 3x** → *check mark*
+10. **Research replacement filters...** → *check mark*
+11. **Water the garden beds** → *check mark*
+
+Wait — let's re-examine the boxes on the right more carefully.
+
+1. **Trash & recycling pickup** → *no box*
+2. **Team standup** → *X*
+3. **Dentist cleaning** → *✓*
+4. **Farrier visit Barn** → *empty*
+5. **! Send invoice to Harbor Supply** → *arrow*
+6. **Pick up prescription** → *✓*
+7. **! Renew vehicle registration overdue 2d** → *✓*
+8. **! Pay water bill overdue 1d** → *✓*
+9. **Schedule car inspection moved 3x** → *✓*
+10. **Research replacement filters...** → *✓*
+11. **Water the garden beds** → *✓*
+
+| Task Name | Mark |
+|-----------|------|
+| Trash & recycling pickup | no box |
+| Team standup | X |
+| Dentist cleaning | ✓ |
+| Farrier visit Barn | empty |
+| ! Send invoice to Harbor Supply | arrow |
+| Pick up prescription | ✓ |
+| ! Renew vehicle registration overdue 2d | ✓ |
+| ! Pay water bill overdue 1d | ✓ |
+| Schedule car inspection moved 3x | ✓ |
+| Research replacement filters... | ✓ |
+| Water the garden beds | ✓ |
+"""
+OWNER_TASKS = ["Team standup", "Dentist cleaning", "Farrier visit Barn", "! Send invoice to Harbor Supply",
+               "Pick up prescription", "! Renew vehicle registration overdue 2d", "! Pay water bill overdue 1d",
+               "Schedule car inspection moved 3x", "Research replacement filters...", "Water the garden beds"]
+# The same label answered in the asked-for shape, both calendar events as "no box" (as they are on the label).
+OWNER_SAID = """Trash & recycling pickup | no box
+Team standup | X
+Dentist cleaning | check mark
+Farrier visit Barn | no box
+! Send invoice to Harbor Supply | arrow
+Pick up prescription | check mark
+! Renew vehicle registration overdue 2d | check mark
+! Pay water bill overdue 1d | check mark
+Schedule car inspection moved 3x | check mark
+Research replacement filters for the upstairs HVAC unit and | check mark
+Water the garden beds | check mark
+CODE: 260929-X5C8
+WIN: none
+NOTES: none"""
+
+
+def marks_of(parsed) -> list[tuple]:
+    return [(r.row, r.mark, r.which, r.confidence, r.note) for r in parsed.rows]
+
+
+def test_list_reads_the_owners_answer_from_its_last_table(tmp_path):
+    got = local_list.parse(OWNER_REPLY, None)
+    # The LAST complete list wins (the first said ✓ for the ✗ and missed the arrow). "no box" rows are left out and
+    # the rest numbered 1, 2, 3... as the ticket numbers its rows. Farrier visit is "empty" in that table (on the
+    # label it has no box): the parser trusts the model's words, so it's a row, with no mark.
+    assert [(r.row, r.mark) for r in got.rows] == [
+        (1, "drop"), (2, "done"), (3, "none"), (4, "tomorrow"), (5, "done"), (6, "done"), (7, "done"), (8, "done"),
+        (9, "done"), (10, "done")]
+    assert got.tasks == OWNER_TASKS
+    assert {(r.which, r.confidence, r.note) for r in got.rows} == {(0, local_list.CLEAR, "")}
+    assert (got.label_code, got.notes, got.win) == (None, "", "")
+    # Through read(): one call, a ReadBack marked local, the task words beside it.
+    reading, [body] = read_with(tmp_path, "list", said=OWNER_REPLY)
+    assert reading.read_back.local is True and reading.tasks == OWNER_TASKS and "format" not in body
+    assert [r.mark for r in reading.read_back.rows] == [r.mark for r in got.rows]
+
+
+def test_list_leaves_out_both_calendar_rows_when_the_model_says_no_box(tmp_path):
+    got = local_list.parse(OWNER_SAID, None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "drop"), (2, "done"), (3, "tomorrow")] + [
+        (n, "done") for n in range(4, 10)]
+    assert got.tasks[0] == "Team standup" and got.tasks[2] == "! Send invoice to Harbor Supply" and len(got.tasks) == 9
+    assert (got.label_code, got.notes, got.win, got.shaped) == ("260929-X5C8", "", "", True)
+
+
+def test_list_rows_are_numbered_as_the_tickets_manifest_numbers_them(ctx, monkeypatch):
+    # A calendar event (no box) above the tasks is not on the manifest, so the boxes are rows 1 and 2.
+    ctx, sam, label, seen = held_site(ctx, monkeypatch, way="list")
+    assert [m["content"] for m in label["manifest"]] == ["Feed the cat", "Call the vet"]
+    said = (f"Dentist (calendar) | no box\nFeed the cat | arrow\nCall the vet | X\nCODE: {label['id']}\nWIN: none\n"
+            "NOTES: none")
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, said=said))
+    rec = sam.post("/scan", data={"label_id": label["id"]},
+                   files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec["label_id"] == label["id"] and rec["read_by"] == "local" and rec["applied"] == []
+    assert [(p["row"], p["content"], p["mark"], p["status"]) for p in rec["needs_confirmation"]] == [
+        (1, "Feed the cat", "tomorrow", "pending"), (2, "Call the vet", "drop", "pending")]
+    body = bodies(seen)[-1]
+    assert "1. Feed the cat\n2. Call the vet" in body["messages"][0]["content"]  # the ticket's rows, when known
+
+
+@pytest.mark.parametrize("reply", [
+    "| # | Task | Mark |\n|---|---|---|\n| 1 | **Team standup** | **X** |\n| 2 | *Dentist cleaning* | ✔ |\n"
+    "| 3 | Send invoice | → |\n| 4 | Pay water bill | other: up arrow |",
+    "1. **Team standup** → *X*\n2. Dentist cleaning → tick\n3. Send invoice → →\n4. Pay water bill → ↑",
+    "- Team standup - cross\n- Dentist cleaning: check\n- Send invoice — arrow pointing at the box\n"
+    "- Pay water bill: up arrow",
+    "Team standup | struck through\nDentist cleaning | V\nSend invoice | right arrow\nPay water bill | other: up arrow",
+    "Row 1: Team standup | X\nRow 2: Dentist cleaning | check mark\nRow 3: Send invoice | arrow\n"
+    "Row 4: Pay water bill | up arrow",
+    "Wait → let's look at the boxes again.\nTeam standup → X\nDentist cleaning → ✓\nSend invoice → arrow\n"
+    "Pay water bill → other: up arrow",
+])
+def test_list_reads_tables_numbered_and_bulleted_lines(reply):
+    got = local_list.parse(reply, None)
+    assert [(r.row, r.mark) for r in got.rows] == [(1, "drop"), (2, "done"), (3, "tomorrow"), (4, "note")]
+    assert got.tasks == ["Team standup", "Dentist cleaning", "Send invoice", "Pay water bill"]
+    up = got.rows[3]
+    assert up.note == "up arrow" and up.confidence == local_list.UNSURE < 0.5  # never a move, never sure
+
+
+def test_an_odd_mark_from_list_changes_nothing_and_is_named(ctx, todo):
+    from nextbox import jobs
+    label = jobs.print_today(ctx)
+    got = local_list.parse(f"{label['manifest'][0]['content']} | other: up arrow\nCODE: {label['id']}", None)
+    rec = scan.scan_photo(ctx, lambda image, media, manifest: ReadBack(
+        label_code=got.label_code, rows=got.rows, local=True), b"img", "image/jpeg")
+    assert rec["applied"] == [] and rec["needs_confirmation"] == []
+    assert [(i["row"], i["mark"], i["reason"], i["note"]) for i in rec["ignored"]] == [
+        (1, "note", scan.UNCLEAR, "up arrow")]
+    assert todo.calls == [] or all(c[0] not in ("close", "delete", "update") for c in todo.calls)
+
+
+def test_list_takes_the_last_complete_block_when_it_repeats_itself():
+    again = ("Team standup | check mark\nDentist | check mark\nSend invoice | empty\n\n"
+             "Team standup | X\nDentist | check mark\nSend invoice | arrow\nCODE: 260929-X5C8")
+    assert [r.mark for r in local_list.parse(again, None).rows] == ["drop", "done", "tomorrow"]
+    # Cut off part way through its second go (it ran out of words): the first, complete one is used.
+    cut = "1. Team standup → X\n2. Dentist → check mark\n3. Send invoice → arrow\n\n1. Team standup → X\n2. Dentist"
+    got = local_list.parse(cut, None)
+    assert [r.mark for r in got.rows] == ["drop", "done", "tomorrow"] and got.tasks[2] == "Send invoice"
+
+
+def test_list_reads_the_code_notes_and_win_and_a_printed_row_number():
+    reply = ("**Water plants** | check mark | 3\nFeed cat | empty | 4\n"
+             "**CODE:** #260930-x5c8\nWIN: Ran 5k\nNOTES:\nCalled the bank.\n[ ] buy stamps | soon")
+    got = local_list.parse(reply, None)
+    assert [(r.row, r.mark) for r in got.rows] == [(3, "done"), (4, "none")]  # stickers 3 and 4
+    assert (got.label_code, got.win, got.notes) == ("260930-X5C8", "Ran 5k", "Called the bank.\n[ ] buy stamps | soon")
+    # A photo with notes and no label: no rows and no code, still an answer in the asked-for shape.
+    got = local_list.parse("CODE: none\nWIN: none\nNOTES:\nMilk\neggs", None)
+    assert (got.rows, got.label_code, got.notes, got.shaped) == ([], None, "Milk\neggs", True)
+    got = local_list.parse("CODE: none\nWIN: No win.\nNOTES: No notes", None)
+    assert (got.notes, got.win) == ("", "")
+
+
+@pytest.mark.parametrize("reply", ["I can't see a label in this photo.", "not json at all", "{ the notes: secret",
+                                   "Sorry — I cannot help with that.", "", "   "])
+def test_a_list_answer_with_nothing_in_it_is_one_plain_sentence(tmp_path, reply):
+    with pytest.raises(ReadBackFailed) as err:
+        read_with(tmp_path, "list", said=reply)
+    assert str(err.value) == local_ai.BAD_REPLY
+    assert err.value.__suppress_context__ or err.value.__context__ is None  # never chained to what quoted it
+    assert "secret" not in str(err.value)
+
+
+def test_list_is_one_call_with_the_photo_no_format_and_no_thinking(tmp_path):
+    manifest = [{"row": 1, "content": "Water the plants"}]
+    (got, [body]) = read_with(tmp_path, "list", None, manifest)
+    assert body == local_ai.plain_body(MODEL, None, b"jpeg bytes", manifest)
+    assert has_image(body) and "format" not in body and body["think"] is False and body["stream"] is False
+    assert body["options"]["temperature"] == 0 and body["messages"][0]["images"] == ["anBlZyBieXRlcw=="]
+    prompt = body["messages"][0]["content"]
+    assert prompt == local_list.list_prompt(None, manifest)
+    # build_prompt's rules where they still apply: the code, the notes word for word, the win, no handwriting in a mark.
+    for words in ("code printed after '#' along the bottom edge", "[unclear]", '"[ ] "', "Today's win:",
+                  "Never copy handwritten", "SCHEDULE", "Also waiting", "tiny steps", "1. Water the plants",
+                  "task name | mark", "check mark", "X", "arrow", "empty", "no box", "other:", "CODE:", "WIN:",
+                  "NOTES:", "next to the box counts"):
+        assert words in prompt, words
+    assert "JSON" not in prompt and "confidence" not in prompt
+    assert got.read_back.model_dump() == ReadBack.model_validate(GOOD_SAID).model_dump()
+    assert got.tasks == TASKS and got.read_back.local is True
+
+
+def test_list_reads_custom_marks_by_their_own_names(tmp_path):
+    marks = effective({"mark_style": "bullet_journal"})  # × done, > migrate, / started (a note), struck = drop
+    prompt = local_list.list_prompt(marks, [])
+    for line in ("- X: a cross (× or X) over the box", "- >: a > (an arrow head pointing right)",
+                 "- slash: a single slash (/) through the box", "- struck through: a line struck through the task"):
+        assert line in prompt, line
+    said = "A | X\nB | >\nC | slash\nD | struck through\nE | check mark\nF | empty\nCODE: none"
+    (got, [body]) = read_with(tmp_path, "list", marks, said=said)
+    assert "format" not in body
+    assert [(r.mark, r.which) for r in got.read_back.rows] == [
+        ("done", 1), ("tomorrow", 2), ("note", 3), ("drop", 4), ("note", 0), ("none", 0)]
+    assert got.read_back.rows[4].confidence == local_list.UNSURE  # a ✓ isn't one of theirs
+    planner = effective({"mark_style": "planner"})
+    rows_ = local_list.parse("A | D\nB | dot\nC | X\nD | arrow", planner).rows
+    assert [(r.mark, r.which) for r in rows_] == [("note", 5), ("note", 4), ("drop", 3), ("tomorrow", 2)]
+
+
+def test_list_with_marks_that_would_read_the_same_reads_two_step(tmp_path):
+    alike = [{"symbol": "✓", "meaning": "done", "action": "done"}, {"symbol": "√", "meaning": "half", "action": "note"}]
+    assert local_list.mark_names(alike) is None
+    reply = json.dumps({**GOOD_WITH_TASKS, "rows": [{"row": 1, "task": "A", "mark": "done", "which": 1,
+                                                     "confidence": 0.9}]})
+    (got, sent) = read_with(tmp_path, "list", alike, reply=reply)
+    assert len(sent) == 2 and has_image(sent[0]) and "format" in sent[1]  # two-step's two calls
+    assert got.read_back.local is True
+
+
+def test_list_readings_are_held_and_its_words_go_nowhere(ctx, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    ctx, sam, label, seen = held_site(ctx, monkeypatch, way="list")
+    secret = "Zanzibar"
+    said = (f"Quetzal feeding | check mark\nZebra vet | check mark\nCODE: {label['id']}\nWIN: {secret} win\n"
+            f"NOTES:\n{secret} notes")
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, said=said))
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec["read_by"] == "local" and rec["applied"] == [] and len(rec["needs_confirmation"]) == 2
+    assert all(p["status"] == "pending" for p in rec["needs_confirmation"])
+    assert open_tasks(sam) == ["Call the vet", "Feed the cat"]
+    assert "Quetzal" not in json.dumps(rec) and "check mark" not in json.dumps(rec)
+    shown = json.dumps(rows(ctx.settings.data_dir, "events")) + json.dumps(rows(ctx.settings.data_dir, "scans"))
+    for word in ("Quetzal", "Zebra", secret, "check mark"):
+        assert word not in shown and word not in caplog.text
+    # The notes and the win go only to the person's own journal page, as ever.
+    [page] = rows(ctx.settings.data_dir, "journal")
+    assert secret in json.dumps(page, default=str)
+
+
+def test_list_readings_apply_by_themselves_only_when_the_owner_says(ctx, monkeypatch):
+    ctx, sam, label, seen = held_site(ctx, monkeypatch, way="list", local_auto_apply=True)
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    # A clear check mark is 80% sure: with NEXTBOX_LOCAL_AUTO_APPLY=1 it applies like a sure cloud mark.
+    assert len(rec["applied"]) == 2 and rec["needs_confirmation"] == [] and open_tasks(sam) == []
+
+
+def test_snap_try_raw_prints_each_reply_on_the_screen_only(tmp_path, monkeypatch, capsys, caplog):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    picture = snap_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([]))
+    assert cli.main(["snap", "try", str(tmp_path / "no-such-photo.jpg")]) == 1
+    capsys.readouterr()
+    everything = dump(tmp_path)
+    assert cli.main(["snap", "try", str(picture), "--raw"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "Row 1: Quetzal invoice — done, 80% sure" in out
+    at = out.index("Raw reply:")
+    assert out[at + 1:at + 4] == ["  | Quetzal invoice | check mark", "  | Zebra feeding | arrow",
+                                  "  | Walrus dentist | other: circled"]
+    assert out[-1] == cli.NOTHING_CHANGED
+    # A reply Next Box can't use: its one sentence, then the reply itself, so the owner can paste it.
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], said="I see a cat."))
+    assert cli.main(["snap", "try", str(picture), "--raw"]) == 1
+    said = capsys.readouterr()
+    assert said.err.strip() == local_ai.BAD_REPLY and "  | I see a cat." in said.out.splitlines()
+    # --compare --raw: each way's replies after its rows (two-step's two).
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([]))
+    assert cli.main(["snap", "try", str(picture), "--compare", "--raw"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("  Raw reply:") == 4 and out.count("  Raw reply 1 of 2:") == 1
+    assert "  Raw reply 2 of 2:" in out
+    assert dump(tmp_path) == everything and rows(tmp_path, "events") == [] and rows(tmp_path, "scans") == []
+    assert "Quetzal" not in caplog.text and "I see a cat" not in caplog.text

@@ -52,9 +52,9 @@ class Settings:
     ai: str = "anthropic"
     local_ai_url: str = "http://127.0.0.1:11434"  # NEXTBOX_LOCAL_AI_URL: loopback or a private home-network address
     local_vision_model: str = ""  # NEXTBOX_LOCAL_VISION_MODEL: no default; .env.example names an example
-    # NEXTBOX_LOCAL_READ: how the local AI reads a photo (local_ai.STRATEGIES): two-step (the default), direct, rows
-    # or think. Anthropic's read-back is the same whatever this says.
-    local_read: str = "two-step"
+    # NEXTBOX_LOCAL_READ: how the local AI reads a photo (local_ai.STRATEGIES): list (the default), two-step, direct,
+    # rows or think. Anthropic's read-back is the same whatever this says.
+    local_read: str = "list"
     # NEXTBOX_LOCAL_AUTO_APPLY=1: let a local AI's sure marks apply by themselves, like the cloud's. Off: every mark
     # the local AI reads waits for the person's Confirm (scan._match), however sure it says it is.
     local_auto_apply: bool = False
@@ -178,7 +178,7 @@ def load_settings(env_file: Path | None = None) -> Settings:
         ai=(e("NEXTBOX_AI") or "").strip().lower() or "anthropic",
         local_ai_url=(e("NEXTBOX_LOCAL_AI_URL") or "").strip() or "http://127.0.0.1:11434",
         local_vision_model=(e("NEXTBOX_LOCAL_VISION_MODEL") or "").strip(),
-        local_read=(e("NEXTBOX_LOCAL_READ") or "").strip().lower() or "two-step",
+        local_read=(e("NEXTBOX_LOCAL_READ") or "").strip().lower() or "list",
         local_auto_apply=_truthy(e("NEXTBOX_LOCAL_AUTO_APPLY")),
         host=e("NEXTBOX_HOST", "0.0.0.0"),
         # PORT is how a hosting company says which port to listen on (Render: 10000). NEXTBOX_PORT wins.

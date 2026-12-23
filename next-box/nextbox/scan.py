@@ -196,13 +196,17 @@ def marks_section(marks: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def manifest_listing(manifest: list[dict]) -> str:
+    """A ticket's rows for a prompt: "1. Water the plants", one per line (build_prompt, and the local AI's "list")."""
+    return "\n".join(f"{m['row']}. {m['content']}" for m in manifest)
+
+
 def build_prompt(marks: list[dict] | None, manifest: list[dict]) -> str:
     """The whole prompt for one photo: this person's marks and, when the ticket is known, its rows.
     Simple's marks (or none given) send PROMPT, exactly as before mark styles."""
     hint = ""
     if manifest:
-        listing = "\n".join(f"{m['row']}. {m['content']}" for m in manifest)
-        hint = f"\nThe label should list these task rows, in this order:\n{listing}"
+        hint = f"\nThe label should list these task rows, in this order:\n{manifest_listing(manifest)}"
     if mark_styles.is_simple(marks):
         return PROMPT.format(manifest_hint=hint)
     return PROMPT_TEMPLATE.format(marks=marks_section(marks), manifest_hint=hint)

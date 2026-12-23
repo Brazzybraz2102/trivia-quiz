@@ -510,13 +510,36 @@ tables. See §16.
    - **How the local AI reads** (`NEXTBOX_LOCAL_READ`, `local_ai.STRATEGIES`; Anthropic's read-back is the same
      whatever it says). A small model asked for the whole ReadBack as JSON in one call, thinking off, lost its
      place down the rows and reported them wrong at 98%; asked in plain words for each row's task and its mark,
-     it read every mark right. So: `two-step` (**the default**): call 1 sends the photo and `build_prompt`'s text
+     it read every mark right. In 2.5.0's `two-step` the second, text-only call (words to JSON) was the weak link:
+     on the owner's photo it got every task name right and turned every ✓ into "note" at 94-98%. So since 2.5.1:
+     `list` (**the default**): ONE call with the photo, no `format`, `think: false`, the prompt
+     `local_list.list_prompt`: `build_prompt`'s rules where they still apply (the code after '#', the handwritten
+     notes word for word with [unclear] and "[ ] ", the win, never handwriting in a mark, the SCHEDULE, "Also
+     waiting" and "tiny steps" left out, the ticket's rows when known via `scan.manifest_listing`) and the
+     person's marks in `build_prompt`'s words for them (`scan._looks`), each with a short name ("check mark", "X",
+     "arrow", or for custom marks ">", "slash", "dot", "D"...); it answers one line per row top to bottom, "task
+     words | mark", the mark exactly one of those names, `empty`, `no box` or `other: <kind>` (a mark drawn next
+     to the box counts), a printed row number as a third part, then `CODE:`, `WIN:` and `NOTES:` lines. No second
+     AI call: `local_list.parse` reads the answer in code and tolerates "|" lines, markdown tables (header and
+     `---` rows skipped), numbered or bulleted lines with →, -, : or — between task and mark, bold and italics,
+     and takes the LAST complete block of rows when the model wrote its list again (a list cut off part way is
+     not complete: the one before it is used). Words map to the person's own mark in code (`which` for custom
+     marks; ✓/check/tick/V is Simple's done, X/✗/cross/struck its drop, a right arrow its move, empty/blank/
+     nothing no mark); `other: …` or anything else (an up arrow, a circle) is a "note" below 0.5 with the kind in
+     `RowMark.note` (an unclear mark: it changes nothing). Rows with `no box` (calendar events) are left out and
+     the rest numbered 1, 2, 3... top to bottom, as the ticket's manifest numbers its rows (only rows with a box
+     are on it); the model's words are trusted, so an event it calls `empty` is a row with no mark. The model
+     gives no confidence: a clear name is `local_list.CLEAR` (0.8), a name found inside other words `LIKELY`
+     (0.6), anything else `UNSURE` (0.4), and the marks wait for the person anyway (below). An answer with no
+     rows, no code and none of the CODE/WIN/NOTES lines is `local_ai.BAD_REPLY`; the answer is never logged. If
+     two of a person's marks would share a name (no preset does), `list` reads the `two-step` way instead.
+     `two-step`: call 1 sends the photo and `build_prompt`'s text
      plus `local_ai.LIST_ASK` (a plain list: each row's task words and the mark in or beside its box, then the
      code, the notes and the win) with no `format` and `think: false`; call 2 is text only (no photo): the same
      rules and call 1's list, turned into the reply format with `format` = `local_ai.rows_schema` (the reply
      format with a `task` string, at most 60 characters, before each row's `mark`). `rows`: one call, that format
      and `build_prompt` plus `local_ai.ROWS_ASK`. `direct`: one call, the reply format as it is (2.4's read).
-     `think`: `direct` with `think: true` and a 300 s timeout. The rules are never copied: every way sends
+     `think`: `direct` with `think: true` and a 300 s timeout. The JSON ways' rules are never copied: each sends
      `build_prompt`'s text and only adds its own words after it. The task words keep the model's place and
      nothing else: they're taken out before the ReadBack is made (ReadBack and RowMark are unchanged), never kept
      in a scan, event, log or the database; only `nextbox snap try` shows them. Neither call's reply is logged.
@@ -532,11 +555,13 @@ tables. See §16.
      notes" / "no win" when there are none: if call 2 copies them, they're read as empty (no journal page).
    - `nextbox snap try PHOTO [--marks mine|simple|<preset>]`: reads one photo with the configured AI and prints
      which AI read it (cloud or local, the model) and how many seconds it took, the ticket code, each row with
-     its mark and confidence, the notes and the win. With the local AI it says the way it read and, for `rows`
-     and `two-step`, each row's task words ("Row 3: Dentist — done, 95% sure"). For the owner's own terminal: it
+     its mark and confidence, the notes and the win. With the local AI it says the way it read and, for `list`,
+     `rows` and `two-step`, each row's task words ("Row 3: Dentist — done, 80% sure"). `--raw` also prints each
+     reply the local AI gave, as it came (also one Next Box couldn't use, after its one sentence), so the owner
+     can paste it when something goes wrong: on the owner's own screen only, never logged or kept. For the owner's own terminal: it
      changes nothing (no task, journal page, read-back or event) and writes what it read nowhere but the screen.
      Refused when hosted; every problem is one sentence and exit 1, never a traceback.
-     `--compare` reads it every local way in turn (direct, rows, two-step, think; whatever `NEXTBOX_AI` and
+     `--compare` reads it every local way in turn (list, direct, rows, two-step, think; whatever `NEXTBOX_AI` and
      `NEXTBOX_LOCAL_READ` say) and prints each one's name, seconds, code and rows; a way that fails prints its one
      sentence and the next goes on (exit 1 only when all fail). `--with-cloud` (with `--compare`) adds
      Anthropic's read-back as a baseline: refused without `ANTHROPIC_API_KEY`, and its first line says the photo
