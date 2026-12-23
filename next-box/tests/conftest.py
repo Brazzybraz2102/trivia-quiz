@@ -357,7 +357,8 @@ def no_real_local_ai(monkeypatch):
     import httpx
 
     from nextbox import local_ai
-    for name in ("NEXTBOX_AI", "NEXTBOX_LOCAL_AI_URL", "NEXTBOX_LOCAL_VISION_MODEL"):
+    for name in ("NEXTBOX_AI", "NEXTBOX_LOCAL_AI_URL", "NEXTBOX_LOCAL_VISION_MODEL", "NEXTBOX_LOCAL_READ",
+                 "NEXTBOX_LOCAL_AUTO_APPLY"):
         monkeypatch.delenv(name, raising=False)
 
     def boom(request):  # pytest.fail is a BaseException: no `except Exception` on the way can swallow it

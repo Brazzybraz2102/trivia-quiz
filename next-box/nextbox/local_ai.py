@@ -9,8 +9,21 @@ Home only: a hosted Next Box (`Settings.hosted`) can't reach a home network, so 
 refused. The address (`NEXTBOX_LOCAL_AI_URL`) must be http(s) to this computer (loopback) or a private home
 network address (10.x, 172.16-31.x, 192.168.x, fc00::/7); anything else is refused before a photo is sent.
 
+How it reads (`NEXTBOX_LOCAL_READ`, `STRATEGIES`; SPEC §8.8). A small model asked for the whole read-back as JSON in
+one go, thinking off, loses its place down the rows and says it's sure anyway; asked in plain words to say each
+row's task and then its mark, it gets them right. So:
+- "two-step" (the default): call 1 sends the photo with build_prompt's text and asks for a plain list (each row's
+  task words and mark, the code, the notes, the win), no `format`; call 2, text only (no photo), turns that list
+  into the reply format (with each row's task words, `rows_schema`).
+- "rows": one call, the reply format with a "task" (the row's printed words) before each row's "mark".
+- "direct": one call, the reply format as it is (what Next Box did before 2.5.0).
+- "think": like direct, with the model's thinking on (and a longer wait).
+The task words only keep the model on track: they're dropped before the ReadBack is made, never kept or logged
+(only `nextbox snap try` shows them, on the owner's screen). Every ReadBack from here is marked `local`, so Snap
+holds its marks for the person (scan._match) unless NEXTBOX_LOCAL_AUTO_APPLY=1.
+
 Only when someone taps Read back (or the owner runs `nextbox snap try`): never automatic. Neither what was sent
-nor what came back is logged or kept here. The one other contact is `nextbox doctor` asking which models it has
+nor what came back (either call's) is logged or kept here. The one other contact is `nextbox doctor` asking which models it has
 (GET /api/tags, `list_models`: no photo, no model loaded), which the tray runs at start and every 10 minutes.
 """
 from __future__ import annotations
@@ -18,20 +31,32 @@ from __future__ import annotations
 import base64
 import functools
 import ipaddress
+import json
 import socket
+from typing import NamedTuple
 
 import httpx
 
 from .config import shown_url
+from .marks import one_line
 from .scan import ReadBack, ReadBackFailed, VisionFn, build_prompt, reply_format
 
 CLOUD, LOCAL = "anthropic", "local"
 DEFAULT_URL = "http://127.0.0.1:11434"  # Ollama on this computer
 TIMEOUT = 120.0  # seconds: a local model on a home graphics card is slower than the cloud
+THINK_TIMEOUT = 300.0  # "think": the model thinks first, which takes longer
+# How the local AI reads a photo (NEXTBOX_LOCAL_READ), in the order `nextbox snap try --compare` tries them.
+DIRECT, ROWS, TWO_STEP, THINK = "direct", "rows", "two-step", "think"
+STRATEGIES = (DIRECT, ROWS, TWO_STEP, THINK)
+DEFAULT_READ = TWO_STEP  # the closest to asking it by hand, which read every mark right
+TASK_CHARS = 60  # a row's task words: enough to keep the model's place, never kept
+LIST_TOKENS = 4096  # call 1 of two-step: a plain list is short; a model that rambles on is cut off here
 TAGS_TIMEOUT = 5.0  # doctor's "does it answer?" (GET /api/tags) never waits long
 
 # What Snap (and doctor, and `nextbox snap try`) say when the local AI is set up wrong: one sentence each.
 UNKNOWN_AI = "NEXTBOX_AI must be anthropic or local; fix it in .env, then restart Next Box."
+UNKNOWN_READ = ("NEXTBOX_LOCAL_READ must be two-step, rows, direct or think; fix it in .env (or delete the line), "
+                "then restart Next Box.")
 HOSTED_REFUSED = ("A hosted Next Box can't reach a local AI on your home network, so Snap is off: delete "
                   "NEXTBOX_AI=local in your host's environment settings, then redeploy.")
 NO_MODEL = ("Snap is set to use a local AI but no model is named: set NEXTBOX_LOCAL_VISION_MODEL in .env, "
@@ -63,6 +88,11 @@ def chosen(settings) -> str:
 
 def uses_local(settings) -> bool:
     return chosen(settings) == LOCAL
+
+
+def read_strategy(settings) -> str:
+    """How the local AI reads a photo (NEXTBOX_LOCAL_READ): one of STRATEGIES, two-step unless set; else as typed."""
+    return (getattr(settings, "local_read", "") or DEFAULT_READ).strip().lower()
 
 
 def _home_ip(address: str) -> bool:
@@ -128,10 +158,18 @@ def _checked_once(url: str) -> str:
     return check_url(url)
 
 
-def setup_problem(settings) -> str | None:
+def setup_problem(settings, *, strategy_too: bool = True) -> str | None:
     """Why Snap can't use the AI NEXTBOX_AI names, in one sentence for the owner, or None when it's set up
     (whether it answers is found out when a photo is read). Only for NEXTBOX_AI other than anthropic: the cloud's
-    missing key has its own words (coach.NO_KEY_OWNER)."""
+    missing key has its own words (coach.NO_KEY_OWNER). strategy_too=False leaves out NEXTBOX_LOCAL_READ (for
+    `snap try --compare`, which tries every way whatever it says)."""
+    problem = _where_problem(settings)
+    if problem is None and strategy_too and uses_local(settings) and read_strategy(settings) not in STRATEGIES:
+        return UNKNOWN_READ
+    return problem
+
+
+def _where_problem(settings) -> str | None:
     which = chosen(settings)
     if which not in (CLOUD, LOCAL):
         return UNKNOWN_AI
@@ -164,18 +202,91 @@ def _inline(schema: dict) -> dict:
     return walk(schema)
 
 
-def chat_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict]) -> dict:
-    """What POST /api/chat gets for one photo: build_prompt's text, the photo, and the reply format as `format`."""
+def chat_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict], *,
+              think: bool = False) -> dict:
+    """What POST /api/chat gets for one photo ("direct", and "think" with think=True): build_prompt's text, the
+    photo, and the reply format as `format`."""
     return {
         "model": model,
         "stream": False,
-        # Thinking models (qwen3.5 has it on by default) are slower and can wander from the reply format; off here.
-        "think": False,
+        # Thinking models (qwen3.5 has it on by default) are slower and can wander from the reply format; off here
+        # unless the "think" way of reading asks for it.
+        "think": think,
         "format": _inline(reply_format(marks).model_json_schema()),
         "options": {"temperature": 0},
-        "messages": [{"role": "user", "content": build_prompt(marks, manifest),
-                      "images": [base64.standard_b64encode(image).decode()]}],
+        "messages": [{"role": "user", "content": build_prompt(marks, manifest), "images": [_b64(image)]}],
     }
+
+
+def _b64(image: bytes) -> str:
+    return base64.standard_b64encode(image).decode()
+
+
+_TASK = ("The task's printed words on this row, as few as tell it apart (at most 60 characters). Write them before "
+         "the mark, so you keep your place down the rows")
+# "rows": what the local prompt adds, after build_prompt's own text (the rules aren't repeated or changed).
+ROWS_ASK = """
+Go down the rows one at a time. For each row, first write its printed task words in "task", then look at that
+row's own box (and just beside it) and report its mark. A mark beside another row's box is that row's."""
+# "two-step", call 1: build_prompt's text, then this.
+LIST_ASK = """
+Don't answer in JSON this time: write a plain list. Go down the task rows from top to bottom, one line each: the
+row number, the task's printed words, then the mark you see in or beside that row's own box ("empty box" if
+there's none) and how sure you are. A mark beside another row's box is that row's. After the rows, write the
+code printed after '#', then the handwritten notes (as above, or "no notes"), then what's handwritten after
+"Today's win:" (or "no win")."""
+# "two-step", call 2: text only (no photo).
+CONVERT = """You can't see the photo this time. Below are the instructions that were given for reading a photo of a
+to-do label, then what was written down from that photo. Fill in the reply from what was written down,
+following the same instructions: one entry per task row it lists, in its order, with the row's task words (in
+"task"), its mark and how sure it was (lower the confidence where it wasn't sure). Don't add rows it doesn't
+list, and copy its notes and win as written.
+
+THE INSTRUCTIONS:
+{prompt}
+
+WHAT WAS WRITTEN DOWN FROM THE PHOTO:
+{reading}"""
+
+
+def rows_schema(marks: list[dict] | None) -> dict:
+    """The reply format as Ollama's `format`, with each row's "task" (its printed words) before its "mark", so
+    the model writes where it is before what it sees there ("rows", and call 2 of "two-step")."""
+    schema = _inline(reply_format(marks).model_json_schema())
+    item = schema["properties"]["rows"]["items"]
+    props: dict = {}
+    for name, value in item["properties"].items():
+        if name == "mark":
+            props["task"] = {"type": "string", "maxLength": TASK_CHARS, "description": _TASK}
+        props[name] = value
+    item["properties"] = props
+    required = [n for n in item.get("required", []) if n != "task"]
+    at = required.index("mark") if "mark" in required else len(required)
+    item["required"] = [*required[:at], "task", *required[at:]]
+    return schema
+
+
+def rows_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict]) -> dict:
+    """"rows": one call, the photo and build_prompt's text (with ROWS_ASK), the reply format with task words."""
+    return {**chat_body(model, marks, image, manifest), "format": rows_schema(marks),
+            "messages": [{"role": "user", "content": build_prompt(marks, manifest) + ROWS_ASK,
+                          "images": [_b64(image)]}]}
+
+
+def list_body(model: str, marks: list[dict] | None, image: bytes, manifest: list[dict]) -> dict:
+    """"two-step", call 1: the photo and build_prompt's text (with LIST_ASK); no format, so it answers in words."""
+    return {"model": model, "stream": False, "think": False,
+            "options": {"temperature": 0, "num_predict": LIST_TOKENS},
+            "messages": [{"role": "user", "content": build_prompt(marks, manifest) + LIST_ASK,
+                          "images": [_b64(image)]}]}
+
+
+def convert_body(model: str, marks: list[dict] | None, manifest: list[dict], reading: str) -> dict:
+    """"two-step", call 2: text only (no photo), call 1's list turned into the reply format with task words."""
+    return {"model": model, "stream": False, "think": False, "format": rows_schema(marks),
+            "options": {"temperature": 0},
+            "messages": [{"role": "user",
+                          "content": CONVERT.format(prompt=build_prompt(marks, manifest), reading=reading)}]}
 
 
 def _transport() -> httpx.BaseTransport | None:
@@ -183,41 +294,88 @@ def _transport() -> httpx.BaseTransport | None:
     return None
 
 
-def local_vision(settings, marks: list[dict] | None = None, *, transport: httpx.BaseTransport | None = None,
-                 timeout: float = TIMEOUT) -> VisionFn:
-    """Reads one person's photos with the local AI: `marks` are theirs (marks.effective of their prefs), or the
-    simple ones. Same signature and same ReadBack as scan.claude_vision."""
+class Reading(NamedTuple):
+    """One photo read by the local AI: the ReadBack (marked `local`) and, for "rows" and "two-step", each row's
+    task words in the same order (None for the others). The words are for `nextbox snap try`'s screen only."""
+    read_back: ReadBack
+    tasks: list[str] | None
+
+
+def _chat(settings, model: str, body: dict, transport, timeout: float) -> str:
+    """One POST /api/chat, pinned to the checked address; the reply's text. Never logged."""
+    try:  # afresh: the name may point elsewhere now
+        where, headers, extensions = _request((settings.local_ai_url or DEFAULT_URL).strip(), "/api/chat")
+    except ValueError as exc:
+        raise ReadBackFailed(str(exc)) from None
+    try:
+        with httpx.Client(timeout=timeout, transport=transport or _transport(), follow_redirects=False,
+                          trust_env=False) as client:  # never through a proxy: it's on this network
+            r = client.post(where, json=body, headers=headers, extensions=extensions)
+    except httpx.TimeoutException:
+        raise ReadBackFailed(TIMED_OUT.format(s=int(timeout))) from None
+    except httpx.ConnectError:
+        raise ReadBackFailed(NOT_RUNNING) from None
+    except httpx.HTTPError as exc:
+        raise ReadBackFailed(UNREACHABLE.format(kind=type(exc).__name__)) from None
+    if r.status_code == 404:  # Ollama: model "…" not found, try pulling it first
+        raise ReadBackFailed(NO_SUCH_MODEL.format(model=model[:80]))
+    if r.status_code != 200:
+        raise ReadBackFailed(ERROR_STATUS.format(status=r.status_code))
+    try:
+        content = r.json()["message"]["content"]
+    except Exception:
+        raise ReadBackFailed(BAD_REPLY) from None
+    if not isinstance(content, str) or not content.strip():
+        raise ReadBackFailed(BAD_REPLY)
+    return content
+
+
+def _read_back(content: str, marks: list[dict] | None, with_tasks: bool) -> Reading:
+    """The reply's JSON as a ReadBack marked `local`, and (with_tasks) each row's task words, taken out first."""
+    try:
+        if with_tasks:
+            data = json.loads(content)
+            tasks = [one_line(r.pop("task", "") if isinstance(r.get("task", ""), str) else "", TASK_CHARS)
+                     for r in data["rows"]]
+            parsed = reply_format(marks).model_validate(data)  # its errors quote the reply: never shown
+        else:
+            tasks = None
+            parsed = reply_format(marks).model_validate_json(content)
+        return Reading(ReadBack.model_validate({**parsed.model_dump(), "local": True}), tasks)
+    except Exception:
+        raise ReadBackFailed(BAD_REPLY) from None
+
+
+def read(settings, marks: list[dict] | None, image: bytes, manifest: list[dict], *, strategy: str | None = None,
+         transport: httpx.BaseTransport | None = None, timeout: float | None = None) -> Reading:
+    """Read one photo with the local AI, the way NEXTBOX_LOCAL_READ says (or `strategy`, for --compare). Every
+    problem is a ReadBackFailed with one plain sentence that never quotes a reply."""
+    chosen_way = strategy or read_strategy(settings)
+    problem = (setup_problem(settings, strategy_too=strategy is None) if uses_local(settings) else UNKNOWN_AI)
+    if problem:
+        raise ReadBackFailed(problem)
+    if chosen_way not in STRATEGIES:
+        raise ReadBackFailed(UNKNOWN_READ)
     model = (settings.local_vision_model or "").strip()
+    wait = timeout if timeout is not None else (THINK_TIMEOUT if chosen_way == THINK else TIMEOUT)
+    if chosen_way == TWO_STEP:
+        listed = _chat(settings, model, list_body(model, marks, image, manifest), transport, wait)
+        content = _chat(settings, model, convert_body(model, marks, manifest, listed), transport, wait)
+        return _read_back(content, marks, with_tasks=True)
+    if chosen_way == ROWS:
+        return _read_back(_chat(settings, model, rows_body(model, marks, image, manifest), transport, wait),
+                          marks, with_tasks=True)
+    body = chat_body(model, marks, image, manifest, think=chosen_way == THINK)
+    return _read_back(_chat(settings, model, body, transport, wait), marks, with_tasks=False)
+
+
+def local_vision(settings, marks: list[dict] | None = None, *, transport: httpx.BaseTransport | None = None,
+                 timeout: float | None = None) -> VisionFn:
+    """Reads one person's photos with the local AI: `marks` are theirs (marks.effective of their prefs), or the
+    simple ones. Same signature and same ReadBack as scan.claude_vision (marked `local`; any task words dropped)."""
 
     def run(image: bytes, media_type: str, manifest: list[dict]) -> ReadBack:
-        problem = setup_problem(settings) if uses_local(settings) else UNKNOWN_AI
-        if problem:
-            raise ReadBackFailed(problem)
-        try:  # afresh: the name may point elsewhere now
-            where, headers, extensions = _request((settings.local_ai_url or DEFAULT_URL).strip(), "/api/chat")
-        except ValueError as exc:
-            raise ReadBackFailed(str(exc)) from None
-        body = chat_body(model, marks, image, manifest)
-        try:
-            with httpx.Client(timeout=timeout, transport=transport or _transport(), follow_redirects=False,
-                              trust_env=False) as client:  # never through a proxy: it's on this network
-                r = client.post(where, json=body, headers=headers, extensions=extensions)
-        except httpx.TimeoutException:
-            raise ReadBackFailed(TIMED_OUT.format(s=int(timeout))) from None
-        except httpx.ConnectError:
-            raise ReadBackFailed(NOT_RUNNING) from None
-        except httpx.HTTPError as exc:
-            raise ReadBackFailed(UNREACHABLE.format(kind=type(exc).__name__)) from None
-        if r.status_code == 404:  # Ollama: model "…" not found, try pulling it first
-            raise ReadBackFailed(NO_SUCH_MODEL.format(model=model[:80]))
-        if r.status_code != 200:
-            raise ReadBackFailed(ERROR_STATUS.format(status=r.status_code))
-        try:
-            content = r.json()["message"]["content"]
-            parsed = reply_format(marks).model_validate_json(content)  # its errors quote the reply: never shown
-        except Exception:
-            raise ReadBackFailed(BAD_REPLY) from None
-        return ReadBack.model_validate(parsed.model_dump())
+        return read(settings, marks, image, manifest, transport=transport, timeout=timeout).read_back
 
     return run
 

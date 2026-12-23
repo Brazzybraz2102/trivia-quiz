@@ -466,7 +466,8 @@ tables. See §16.
 3. Rows whose mark finishes the task (done, ✓ on Simple) or moves it (tomorrow, →) with confidence ≥ 0.7 are
    applied right away: `close`, or `due_date` = tomorrow. It sets `due_date`, never `due_string`, so recurring
    rules survive. A "note" mark changes nothing: the row is listed in `noted` with the person's symbol and words.
-4. **Every drop (✗ on Simple), every row below 0.7**, and every row whose `which` and mark disagree (or whose
+4. **Every drop (✗ on Simple), every row below 0.7**, every mark a local AI read (item 8, unless
+   `NEXTBOX_LOCAL_AUTO_APPLY=1`), and every row whose `which` and mark disagree (or whose
    action none of the person's marks has) goes to `needs_confirmation`. A disagreement waits under whichever
    of the two finishes or moves the task (the number's first), noted "unclear mark": it never becomes a drop,
    or quietly a note, that only one of them said. A note and a drop that disagree, or a note that isn't one of
@@ -488,7 +489,8 @@ tables. See §16.
    an example). `scan.vision_for` picks `local_ai.local_vision` instead of `scan.claude_vision` in the server
    (`POST /scan`, retry) and `nextbox scan`: the same VisionFn and ReadBack, the same prompt (`scan.build_prompt`,
    never a copy) and the same reply format (`scan.reply_format`, sent as Ollama's `format` to `POST /api/chat`,
-   `stream: false`, the photo base64 in `images`, temperature 0, 120 s timeout, no proxy). A bad or cut-short
+   `stream: false`, the photo base64 in `images`, temperature 0, 120 s timeout, no proxy; how it's asked, in
+   one call or two, is `NEXTBOX_LOCAL_READ`, below). A bad or cut-short
    reply, a timeout, nothing answering, a missing model (404) or another status is a `scan.ReadBackFailed` with
    one sentence that never quotes the reply, so the read-back fails as with the cloud (photo kept, Try again).
    The local AI needs no `ANTHROPIC_API_KEY`: `scan_ready` is true once a model is named and the address is a
@@ -505,11 +507,37 @@ tables. See §16.
    only when someone taps Read back, and nothing sent or returned is logged. The one background contact: the tray
    runs `nextbox doctor --json` at start and every 10 minutes, and each run asks the local AI for its models
    (`GET /api/tags`: no photo, no model loaded).
+   - **How the local AI reads** (`NEXTBOX_LOCAL_READ`, `local_ai.STRATEGIES`; Anthropic's read-back is the same
+     whatever it says). A small model asked for the whole ReadBack as JSON in one call, thinking off, lost its
+     place down the rows and reported them wrong at 98%; asked in plain words for each row's task and its mark,
+     it read every mark right. So: `two-step` (**the default**): call 1 sends the photo and `build_prompt`'s text
+     plus `local_ai.LIST_ASK` (a plain list: each row's task words and the mark in or beside its box, then the
+     code, the notes and the win) with no `format` and `think: false`; call 2 is text only (no photo): the same
+     rules and call 1's list, turned into the reply format with `format` = `local_ai.rows_schema` (the reply
+     format with a `task` string, at most 60 characters, before each row's `mark`). `rows`: one call, that format
+     and `build_prompt` plus `local_ai.ROWS_ASK`. `direct`: one call, the reply format as it is (2.4's read).
+     `think`: `direct` with `think: true` and a 300 s timeout. The rules are never copied: every way sends
+     `build_prompt`'s text and only adds its own words after it. The task words keep the model's place and
+     nothing else: they're taken out before the ReadBack is made (ReadBack and RowMark are unchanged), never kept
+     in a scan, event, log or the database; only `nextbox snap try` shows them. Neither call's reply is logged.
+     A bad reply at any step, an empty one included, is `local_ai.BAD_REPLY`; an unknown value is
+     `local_ai.UNKNOWN_READ` (`setup_problem`, so Snap says it as it says a missing model).
+   - **A local AI's marks wait for the person.** Every ReadBack from `local_ai` is marked `local` (a field never
+     dumped), the scan keeps `read_by: "local"`, and `scan._match` puts every mark it read in
+     `needs_confirmation` (pending: the same Confirm/Skip as a row below 0.7), however sure it says it is, also
+     when it's picked for another ticket (relabel). `NEXTBOX_LOCAL_AUTO_APPLY=1` lets its sure ✓ and → apply as
+     the cloud's do (drops and rows below 0.7 still wait). The cloud's readings are unchanged.
    - `nextbox snap try PHOTO [--marks mine|simple|<preset>]`: reads one photo with the configured AI and prints
      which AI read it (cloud or local, the model) and how many seconds it took, the ticket code, each row with
-     its mark and confidence, the notes and the win. For the owner's own terminal: it changes nothing (no task,
-     journal page, read-back or event) and writes what it read nowhere but the screen. Refused when hosted;
-     every problem is one sentence and exit 1, never a traceback.
+     its mark and confidence, the notes and the win. With the local AI it says the way it read and, for `rows`
+     and `two-step`, each row's task words ("Row 3: Dentist — done, 95% sure"). For the owner's own terminal: it
+     changes nothing (no task, journal page, read-back or event) and writes what it read nowhere but the screen.
+     Refused when hosted; every problem is one sentence and exit 1, never a traceback.
+     `--compare` reads it every local way in turn (direct, rows, two-step, think; whatever `NEXTBOX_AI` and
+     `NEXTBOX_LOCAL_READ` say) and prints each one's name, seconds, code and rows; a way that fails prints its one
+     sentence and the next goes on (exit 1 only when all fail). `--with-cloud` (with `--compare`) adds
+     Anthropic's read-back as a baseline: refused without `ANTHROPIC_API_KEY`, and its first line says the photo
+     goes to Anthropic.
 
 ## 9. Phase checklist
 ### Phase A: desktop

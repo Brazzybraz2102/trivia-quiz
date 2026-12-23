@@ -26,6 +26,15 @@ GOOD = {"label_code": "261216-AB12",
                  {"row": 3, "mark": "none", "confidence": 0.6, "note": "circled"}],
         "notes": "Called the bank.\n[ ] buy stamps", "win": "Finished the taxes"}
 MODEL = "qwen2.5vl:7b"
+# Task words only the model writes (never on a ticket here), so a test can look for them everywhere.
+TASKS = ["Quetzal invoice", "Zebra feeding", "Walrus dentist"]
+# GOOD with each row's task words, as "rows" and call 2 of "two-step" ask for them (before each mark).
+GOOD_WITH_TASKS = {**GOOD, "rows": [{"row": r["row"], "task": t, **{k: v for k, v in r.items() if k != "row"}}
+                                    for r, t in zip(GOOD["rows"], TASKS)]}
+# What call 1 of "two-step" answers: a plain list, in words.
+LISTED = ("1. Quetzal invoice: a check mark in the box, sure\n2. Zebra feeding: an arrow, fairly sure\n"
+          "3. Walrus dentist: empty box, circled\nCode: 261216-AB12\nNotes: Called the bank. [ ] buy stamps\n"
+          "Win: Finished the taxes")
 
 
 def local_settings(tmp_path, **kw) -> Settings:
@@ -34,15 +43,27 @@ def local_settings(tmp_path, **kw) -> Settings:
     return Settings(**{**values, **kw})
 
 
-def ollama(seen: list, reply=None, status=200, tags=(MODEL,)):
-    """A stand-in Ollama: answers /api/chat with `reply` (JSON text in message.content) and /api/tags with `tags`."""
+def asks_for_tasks(body: dict) -> bool:
+    return "task" in body.get("format", {}).get("properties", {}).get("rows", {}).get("items", {}).get("properties", {})
+
+
+def ollama(seen: list, reply=None, status=200, tags=(MODEL,), listed=None):
+    """A stand-in Ollama: answers /api/tags with `tags`, and /api/chat with `reply` (JSON text in message.content)
+    when asked for a format (GOOD, or GOOD_WITH_TASKS when the format asks for task words), or with `listed` (LISTED)
+    when asked in words (call 1 of "two-step")."""
     def handle(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [{"name": n} for n in tags]})
         if status != 200:
             return httpx.Response(status, json={"error": f'model "{MODEL}" not found, try pulling it first'})
-        content = json.dumps(GOOD) if reply is None else reply
+        body = json.loads(request.content)
+        if "format" not in body:
+            content = LISTED if listed is None else listed
+        elif reply is not None:
+            content = reply
+        else:
+            content = json.dumps(GOOD_WITH_TASKS if asks_for_tasks(body) else GOOD)
         return httpx.Response(200, json={"model": MODEL, "message": {"role": "assistant", "content": content},
                                          "done": True, "done_reason": "stop"})
     return httpx.MockTransport(handle)
@@ -58,7 +79,7 @@ def photo_jpeg() -> bytes:
 def test_a_good_structured_reply_reads_back_the_same_as_the_cloud_path(tmp_path, monkeypatch):
     seen: list = []
     marks = effective(None)
-    fn = local_ai.local_vision(local_settings(tmp_path), marks, transport=ollama(seen))
+    fn = local_ai.local_vision(local_settings(tmp_path, local_read="direct"), marks, transport=ollama(seen))
     manifest = [{"row": 1, "content": "Call the bank"}, {"row": 2, "content": "Taxes"}]
     local = fn(b"jpeg bytes", "image/jpeg", manifest)
 
@@ -72,8 +93,10 @@ def test_a_good_structured_reply_reads_back_the_same_as_the_cloud_path(tmp_path,
     monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=Messages()))
     cloud = scan.claude_vision(Settings(anthropic_api_key="sk-test-not-real"), marks)(b"jpeg bytes", "image/jpeg",
                                                                                       manifest)
-    assert isinstance(local, ReadBack) and local == cloud
+    assert isinstance(local, ReadBack) and local.model_dump() == cloud.model_dump()
     assert local.model_dump() == ReadBack.model_validate(GOOD).model_dump()
+    assert local.local is True and cloud.local is False  # only the local one is held for the person (scan._match)
+    assert "local" not in local.model_dump()  # never in the scan's "vision"
 
     # What went to Ollama: its native chat, not streamed, the photo in `images`, the reply format as `format`.
     (request,) = seen
@@ -94,17 +117,27 @@ def test_the_prompt_sent_is_exactly_build_prompts_text(tmp_path, style):
     seen: list = []
     marks = effective({"mark_style": style} if style else None)
     manifest = [{"row": 1, "content": "Water the plants"}]
-    local_ai.local_vision(local_settings(tmp_path), marks, transport=ollama(seen))(b"x", "image/jpeg", manifest)
+    local_ai.local_vision(local_settings(tmp_path, local_read="direct"), marks, transport=ollama(seen))(
+        b"x", "image/jpeg", manifest)
     content = json.loads(seen[0].content)["messages"][0]["content"]
     assert content == build_prompt(marks, manifest)
+    # The other ways add their own words after build_prompt's text, never a changed copy of its rules.
+    for way, added in (("rows", local_ai.ROWS_ASK), ("two-step", local_ai.LIST_ASK), ("think", "")):
+        seen.clear()
+        local_ai.local_vision(local_settings(tmp_path, local_read=way), marks, transport=ollama(seen))(
+            b"x", "image/jpeg", manifest)
+        assert json.loads(seen[0].content)["messages"][0]["content"] == build_prompt(marks, manifest) + added
     # Not a copy of the prompt: the module has none of its words.
     assert "printed to-do label" not in Path(local_ai.__file__).read_text()
 
 
-@pytest.mark.parametrize("reply", ["not json at all", json.dumps({"rows": "nope"}),
-                                   json.dumps({**GOOD, "rows": [{"row": 1, "mark": "eaten", "confidence": 1}]})])
-def test_a_bad_reply_is_one_plain_sentence_that_never_quotes_it(tmp_path, reply):
-    fn = local_ai.local_vision(local_settings(tmp_path), None, transport=ollama([], reply=reply))
+@pytest.mark.parametrize("way", local_ai.STRATEGIES)
+@pytest.mark.parametrize("reply", ["not json at all", json.dumps({"rows": "nope"}), json.dumps({"rows": ["nope"]}),
+                                   json.dumps({**GOOD, "rows": [{"row": 1, "mark": "eaten", "confidence": 1}]}),
+                                   json.dumps({**GOOD_WITH_TASKS, "rows": [{"row": 1, "task": "nope", "mark": "eaten",
+                                                                           "confidence": 1}]})])
+def test_a_bad_reply_is_one_plain_sentence_that_never_quotes_it(tmp_path, reply, way):
+    fn = local_ai.local_vision(local_settings(tmp_path, local_read=way), None, transport=ollama([], reply=reply))
     with pytest.raises(ReadBackFailed) as err:
         fn(b"x", "image/jpeg", [])
     assert str(err.value) == local_ai.BAD_REPLY and err.value.__suppress_context__
@@ -250,7 +283,7 @@ def test_snap_is_ready_with_a_local_ai_and_no_anthropic_key(ctx, monkeypatch):
     rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
     assert rec.get("status") != "failed" and rec["vision"]["label_code"] == GOOD["label_code"]
     assert [r["mark"] for r in rec["vision"]["rows"]] == ["done", "tomorrow", "none"]
-    assert [r.url.path for r in seen] == ["/api/chat"]
+    assert [r.url.path for r in seen] == ["/api/chat", "/api/chat"]  # two-step, the default: a list, then JSON
     # Nothing sent or read is in the event log.
     logged = json.dumps(rows(ctx.settings.data_dir, "events"))
     assert "Called the bank" not in logged and "printed to-do label" not in logged
@@ -342,8 +375,11 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     assert out[0].startswith(f"Read by the local AI ({MODEL} at http://127.0.0.1:11434) in ")
     assert out[0].endswith(" seconds.")
     assert "Ticket code: 261216-AB12" in out
-    assert "Row 1: done, 93% sure" in out and "Row 2: move to tomorrow, 81% sure" in out
-    assert "Row 3: no mark, 60% sure, looks circled" in out
+    assert out[1] == "Way of reading: two-step (NEXTBOX_LOCAL_READ; compare them all with --compare)"
+    # Two-step has each row's task words: shown here, on the owner's own screen, and nowhere else.
+    assert "Row 1: Quetzal invoice — done, 93% sure" in out
+    assert "Row 2: Zebra feeding — move to tomorrow, 81% sure" in out
+    assert "Row 3: Walrus dentist — no mark, 60% sure, looks circled" in out
     assert out[out.index("Notes:") + 1:out.index("Notes:") + 3] == ["  Called the bank.", "  [ ] buy stamps"]
     assert "Win: Finished the taxes" in out
     assert out[-1] == "Nothing was changed: no task, journal page or read-back was saved."
@@ -352,7 +388,8 @@ def test_snap_try_prints_what_it_read_and_changes_nothing(tmp_path, monkeypatch,
     assert after == before and all(after[t] == [] for t in ("tasks", "scans", "journal", "events"))
     assert dump(tmp_path) == everything  # every table, not only those six
     assert files() == on_disk  # and no file was written or changed
-    assert json.loads(seen[0].content)["messages"][0]["content"] == build_prompt(effective(None), [])
+    assert json.loads(seen[0].content)["messages"][0]["content"] == build_prompt(effective(None), []) + \
+        local_ai.LIST_ASK
 
 
 def test_snap_try_with_the_cloud_says_so(tmp_path, monkeypatch, capsys):
@@ -455,8 +492,292 @@ def test_the_spec_and_readme_describe_it():
     spec = (PROJECT_DIR / "SPEC.md").read_text()
     section = spec.split("## 8. Photo read-back")[1].split("\n## ")[0]
     for words in ("NEXTBOX_AI", "NEXTBOX_LOCAL_AI_URL", "NEXTBOX_LOCAL_VISION_MODEL", "nextbox snap try",
-                  "Hosted refuses it", "The AI helpers (§27) stay"):
+                  "Hosted refuses it", "The AI helpers (§27) stay", "NEXTBOX_LOCAL_READ", "`two-step` (**the default**)",
+                  "A local AI's marks wait for the person", "NEXTBOX_LOCAL_AUTO_APPLY=1", "`--compare`",
+                  "`--with-cloud`"):
         assert words in section, words
     assert "`coach.py` is unchanged" in spec.split("## 27.")[1].split("\n## ")[0]
     readme = (PROJECT_DIR / "README.md").read_text()
     assert "## Snap with a local AI (photos read at home)" in readme and "nextbox snap try" in readme
+    local = readme.split("## Snap with a local AI")[1].split("\n## ")[0]
+    for words in ("NEXTBOX_LOCAL_READ", "two-step", "--compare", "--with-cloud", "NEXTBOX_LOCAL_AUTO_APPLY=1"):
+        assert words in local, words
+
+
+# ------------------------------------------------------------------ ways of reading (NEXTBOX_LOCAL_READ)
+def bodies(seen: list) -> list[dict]:
+    return [json.loads(r.content) for r in seen if r.url.path == "/api/chat"]
+
+
+def has_image(body: dict) -> bool:
+    return any("images" in m for m in body["messages"])
+
+
+def read_with(tmp_path, way, marks=None, manifest=(), **kw):
+    seen: list = []
+    got = local_ai.read(local_settings(tmp_path, local_read=way), marks, b"jpeg bytes", list(manifest),
+                        transport=ollama(seen, **kw))
+    return got, bodies(seen)
+
+
+def test_two_step_is_the_default_and_an_unknown_way_is_one_plain_sentence(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXTBOX_ENV_FILE", str(tmp_path / "none.env"))
+    assert load_settings().local_read == "two-step" and local_ai.DEFAULT_READ == "two-step"
+    assert load_settings().local_auto_apply is False
+    monkeypatch.setenv("NEXTBOX_LOCAL_READ", " Rows ")
+    monkeypatch.setenv("NEXTBOX_LOCAL_AUTO_APPLY", "1")
+    assert (load_settings().local_read, load_settings().local_auto_apply) == ("rows", True)
+    s = local_settings(tmp_path, local_read="fast")
+    assert local_ai.setup_problem(s) == local_ai.UNKNOWN_READ
+    assert local_ai.setup_problem(s, strategy_too=False) is None  # --compare tries every way anyway
+    with pytest.raises(ReadBackFailed) as err:
+        local_ai.local_vision(s, None, transport=ollama(seen := []))(b"x", "image/jpeg", [])
+    assert str(err.value) == local_ai.UNKNOWN_READ and seen == []
+    # The cloud never reads NEXTBOX_LOCAL_READ.
+    assert local_ai.setup_problem(Settings(data_dir=tmp_path, local_read="fast")) is None
+    example = (PROJECT_DIR / ".env.example").read_text()
+    assert "NEXTBOX_LOCAL_READ=" in example and "NEXTBOX_LOCAL_AUTO_APPLY=" in example
+
+
+def test_direct_is_the_single_call_as_before(tmp_path):
+    (got, [body]) = read_with(tmp_path, "direct")
+    assert body == local_ai.chat_body(MODEL, None, b"jpeg bytes", [])
+    assert body["think"] is False and has_image(body) and "task" not in json.dumps(body["format"])
+    assert got.tasks is None and got.read_back.local is True
+
+
+def test_rows_asks_for_each_rows_task_words_before_its_mark(tmp_path):
+    marks = effective({"mark_style": "bullet_journal"})
+    manifest = [{"row": 1, "content": "Water the plants"}]
+    (got, [body]) = read_with(tmp_path, "rows", marks, manifest)
+    assert body["think"] is False and has_image(body) and body["options"]["temperature"] == 0
+    item = body["format"]["properties"]["rows"]["items"]
+    order = list(item["properties"])
+    assert order.index("row") < order.index("task") < order.index("mark")  # its place, then what's there
+    assert item["required"].index("task") < item["required"].index("mark")
+    assert item["properties"]["task"]["type"] == "string" and item["properties"]["task"]["maxLength"] == 60
+    assert "$ref" not in json.dumps(body["format"])
+    assert body["messages"][0]["content"] == build_prompt(marks, manifest) + local_ai.ROWS_ASK
+    # The task words keep the model's place and go no further: the ReadBack is the same as without them.
+    assert got.tasks == TASKS
+    assert got.read_back.model_dump() == ReadBack.model_validate(GOOD).model_dump()
+    assert "Quetzal" not in json.dumps(got.read_back.model_dump()) and not hasattr(got.read_back.rows[0], "task")
+
+
+def test_two_step_reads_in_words_then_turns_the_words_into_the_reply(tmp_path):
+    manifest = [{"row": 1, "content": "Water the plants"}]
+    (got, [first, second]) = read_with(tmp_path, "two-step", None, manifest)
+    # Call 1: the photo and build_prompt's text, asked for a plain list: no format, no thinking.
+    assert has_image(first) and "format" not in first and first["think"] is False
+    assert first["messages"][0]["content"] == build_prompt(None, manifest) + local_ai.LIST_ASK
+    # Call 2: text only (no photo): call 1's words and the same rules, turned into the reply format with task words.
+    assert not has_image(second) and second["think"] is False
+    assert asks_for_tasks(second) and second["format"] == local_ai.rows_schema(None)
+    text = second["messages"][0]["content"]
+    assert LISTED in text and build_prompt(None, manifest) in text
+    assert got.tasks == TASKS and got.read_back.local is True
+    assert got.read_back.model_dump() == ReadBack.model_validate(GOOD).model_dump()
+
+
+def test_think_is_direct_with_thinking_on_and_a_longer_wait(tmp_path):
+    (got, [body]) = read_with(tmp_path, "think")
+    assert body == local_ai.chat_body(MODEL, None, b"jpeg bytes", [], think=True) and body["think"] is True
+    assert has_image(body) and "format" in body and got.tasks is None
+
+    def slow(request):
+        raise httpx.ReadTimeout("slow")
+    with pytest.raises(ReadBackFailed) as err:
+        local_ai.read(local_settings(tmp_path, local_read="think"), None, b"x", [],
+                      transport=httpx.MockTransport(slow))
+    assert str(err.value) == "The local AI took longer than 300 seconds to read the photo."
+
+
+@pytest.mark.parametrize("step", ["list", "json"])
+@pytest.mark.parametrize("answer", ["", "   ", None])
+def test_a_bad_answer_at_either_step_of_two_step_is_one_plain_sentence(tmp_path, step, answer):
+    seen: list = []
+
+    def handle(request):
+        seen.append(request)
+        body = json.loads(request.content)
+        content = (answer if ("format" not in body) == (step == "list") else
+                   LISTED if "format" not in body else json.dumps(GOOD_WITH_TASKS))
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": content}})
+    with pytest.raises(ReadBackFailed) as err:
+        local_ai.read(local_settings(tmp_path), None, b"x", [], transport=httpx.MockTransport(handle))
+    assert str(err.value) == local_ai.BAD_REPLY
+    assert len(seen) == (1 if step == "list" else 2)  # call 1 failing never sends call 2
+
+
+def test_call_one_of_two_step_failing_says_why_in_one_sentence(tmp_path):
+    for status, words in ((404, local_ai.NO_SUCH_MODEL.format(model=MODEL)),
+                          (500, local_ai.ERROR_STATUS.format(status=500))):
+        with pytest.raises(ReadBackFailed) as err:
+            local_ai.read(local_settings(tmp_path), None, b"x", [], transport=ollama(seen := [], status=status))
+        assert str(err.value) == words and len(seen) == 1
+
+
+# ------------------------------------------------------------------ local readings wait for the person
+def held_site(ctx, monkeypatch, *, way="two-step", confidence=0.98, **settings):
+    """sam's My list with two tasks on a printed ticket, and a stand-in local AI that reads both as done,
+    `confidence` sure, writing task words no ticket has."""
+    ctx, login = site(ctx, local_read=way, **settings)
+    sam = login("sam", "sam password")
+    sam.post("/list/dump", json={"text": "Feed the cat today\nCall the vet today"})
+    label = sam.post("/print/today", json={"dry_run": True}).json()
+    reply = json.dumps({"label_code": label["id"], "notes": "", "win": "",
+                        "rows": [{"row": m["row"], "task": TASKS[i], "mark": "done", "confidence": confidence}
+                                 for i, m in enumerate(label["manifest"])]})
+    seen: list = []
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, reply=reply))
+    return ctx, sam, label, seen
+
+
+def open_tasks(c) -> list[str]:
+    return sorted(t["content"] for t in c.get("/list").json()["tasks"])
+
+
+@pytest.mark.parametrize("way", local_ai.STRATEGIES)
+def test_a_local_reading_waits_for_the_person_however_sure_it_says_it_is(ctx, monkeypatch, caplog, way):
+    import logging
+    caplog.set_level(logging.DEBUG)
+    ctx, sam, label, seen = held_site(ctx, monkeypatch, way=way)
+    before = open_tasks(sam)
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec.get("status") != "failed" and rec["label_id"] == label["id"] and rec["read_by"] == "local"
+    # 98% sure, and still nothing applied: both wait for Confirm/Skip, exactly as a low-confidence row does.
+    assert rec["applied"] == [] and open_tasks(sam) == before == ["Call the vet", "Feed the cat"]
+    held = rec["needs_confirmation"]
+    assert [(p["mark"], p["status"], p["confidence"], p["note"]) for p in held] == [("done", "pending", 0.98, "")] * 2
+    assert sam.get("/list").json()["marks_waiting"] == 2
+    # The task words the model wrote never reach the read-back, the reply, the events, the logs or the database.
+    shown = json.dumps(rec) + json.dumps(sam.get(f"/scan/{rec['id']}").json())
+    for word in ("Quetzal", "Zebra", "Walrus"):
+        assert word not in shown and word not in dump(ctx.settings.data_dir) and word not in caplog.text
+    assert all("task" not in r for r in rec["vision"]["rows"])
+    # Confirm applies, Skip leaves it: the same taps as ever.
+    first, second = (p["row"] for p in held)
+    rec = sam.post(f"/scan/{rec['id']}/confirm", json={"decisions": {str(first): "confirm", str(second): "skip"}}).json()
+    assert [p["status"] for p in rec["needs_confirmation"]] == ["applied", "skipped"]
+    assert len(open_tasks(sam)) == 1
+
+
+def test_a_local_reading_picked_for_another_ticket_still_waits(ctx, monkeypatch):
+    ctx, sam, label, seen = held_site(ctx, monkeypatch)
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen, reply=json.dumps(
+        {"label_code": None, "rows": [{"row": 1, "task": "x", "mark": "done", "confidence": 0.99}]})))
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    assert rec["label_id"] is None and rec["candidates"]
+    rec = sam.post(f"/scan/{rec['id']}/label", json={"label_id": label["id"]}).json()
+    assert rec["applied"] == [] and [p["status"] for p in rec["needs_confirmation"]] == ["pending"]
+
+
+@pytest.mark.parametrize("confidence, applied", [(0.98, 2), (0.6, 0)])
+def test_the_owner_can_let_local_readings_apply_by_themselves(ctx, monkeypatch, confidence, applied):
+    ctx, sam, label, seen = held_site(ctx, monkeypatch, local_auto_apply=True, confidence=confidence)
+    rec = sam.post("/scan", files={"photo": ("p.jpg", tiny_jpeg(), "image/jpeg")}).json()
+    # NEXTBOX_LOCAL_AUTO_APPLY=1: sure marks apply as the cloud's do; below 0.7 still waits, as ever.
+    assert len(rec["applied"]) == applied and len(rec["needs_confirmation"]) == 2 - applied
+    assert len(open_tasks(sam)) == 2 - applied
+
+
+@pytest.mark.parametrize("local, auto, applies", [(False, False, True), (False, True, True), (True, False, False),
+                                                  (True, True, True)])
+def test_who_read_it_decides_whether_a_sure_mark_waits(ctx, todo, local, auto, applies):
+    from nextbox import jobs
+    label = jobs.print_today(ctx)
+    ctx.settings.local_auto_apply = auto
+    rec = scan.scan_photo(ctx, lambda image, media, manifest: ReadBack(
+        label_code=label["id"], rows=[{"row": 1, "mark": "done", "confidence": 0.98}], local=local),
+        b"img", "image/jpeg")
+    assert len(rec["applied"]) == int(applies) and len(rec["needs_confirmation"]) == int(not applies)
+    assert (("close", label["manifest"][0]["task_id"]) in todo.calls) == applies
+    assert rec.get("read_by") == ("local" if local else None)  # a cloud reading's record is as before
+    assert "local" not in rec["vision"]
+    if not applies:
+        assert rec["needs_confirmation"][0]["status"] == "pending"
+
+
+# ------------------------------------------------------------------ nextbox snap try --compare
+def test_snap_try_compare_reads_every_way_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    picture = snap_env(tmp_path, monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen))
+    assert cli.main(["snap", "try", str(tmp_path / "no-such-photo.jpg")]) == 1  # the CLI's own start first
+    capsys.readouterr()
+    everything = dump(tmp_path)
+    assert cli.main(["snap", "try", str(picture), "--compare", "--marks", "simple"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith(f"Reading the photo 4 ways with the local AI ({MODEL} at http://127.0.0.1:11434): "
+                             "direct, rows, two-step, think.")
+    heads = [line.split(":")[0] for line in out if line.endswith(" seconds")]
+    assert heads == ["direct", "rows", "two-step", "think"]
+    assert out.count("  Ticket code: 261216-AB12") == 4
+    assert out.count("  Row 1: done, 93% sure") == 2  # direct and think: no task words
+    assert out.count("  Row 1: Quetzal invoice — done, 93% sure") == 2  # rows and two-step
+    assert out.count("  Row 3: Walrus dentist — no mark, 60% sure, looks circled") == 2
+    assert out[-1] == cli.NOTHING_CHANGED and "Called the bank." not in "\n".join(out)
+    sent = bodies(seen)
+    assert len(sent) == 5 and [b["think"] for b in sent] == [False, False, False, False, True]
+    assert [has_image(b) for b in sent] == [True, True, True, False, True]
+    assert dump(tmp_path) == everything and rows(tmp_path, "events") == []
+
+
+def test_snap_try_compare_says_when_one_way_fails_and_goes_on(tmp_path, monkeypatch, capsys):
+    picture = snap_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], reply="{ the notes: secret"))
+    assert cli.main(["snap", "try", str(picture), "--compare"]) == 1  # every way failed: the list is still words
+    out = capsys.readouterr().out
+    for way in local_ai.STRATEGIES:
+        assert f"{way}: {local_ai.BAD_REPLY}" in out
+    assert "secret" not in out and "Traceback" not in out
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([], listed=""))  # only two-step's list is empty
+    assert cli.main(["snap", "try", str(picture), "--compare"]) == 0
+    out = capsys.readouterr().out
+    assert f"two-step: {local_ai.BAD_REPLY}" in out and "direct: " in out and "think: " in out
+
+
+def test_snap_try_with_cloud_needs_a_key_and_says_the_photo_goes_to_anthropic(tmp_path, monkeypatch, capsys):
+    picture = snap_env(tmp_path, monkeypatch)
+    seen: list = []
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen))
+    assert cli.main(["snap", "try", str(picture), "--compare", "--with-cloud"]) == 1
+    assert capsys.readouterr().err.strip() == cli.WITH_CLOUD_NO_KEY and seen == []
+    assert cli.main(["snap", "try", str(picture), "--with-cloud"]) == 1  # only with --compare
+    assert "--compare" in capsys.readouterr().err and seen == []
+
+    class Messages:
+        def parse(self, **kw):
+            sent.append(kw)
+            parsed = kw["output_format"].model_validate_json(json.dumps(GOOD))
+            return SimpleNamespace(stop_reason="end_turn", parsed_output=parsed)
+    sent: list = []
+    import anthropic
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=Messages()))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    assert cli.main(["snap", "try", str(picture), "--compare", "--with-cloud"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == cli.WITH_CLOUD_SENDS.format(model="claude-sonnet-5-5")  # first, before anything is read
+    assert any(line.startswith("cloud (claude-sonnet-5-5): ") for line in out) and len(sent) == 1
+    assert sent[0]["messages"][0]["content"][1]["text"] == build_prompt(effective(None), [])  # the cloud as ever
+    assert rows(tmp_path, "scans") == [] and rows(tmp_path, "events") == []
+
+
+@pytest.mark.parametrize("args", [["--compare"], ["--compare", "--with-cloud"]])
+def test_snap_try_compare_refuses_when_hosted(tmp_path, monkeypatch, capsys, args):
+    picture = snap_env(tmp_path, monkeypatch, NEXTBOX_HOSTED="1")
+    seen: list = []
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama(seen))
+    assert cli.main(["snap", "try", str(picture), *args]) == 1
+    assert capsys.readouterr().err.strip() == cli.SNAP_TRY_HOSTED and seen == []
+
+
+def test_snap_try_with_direct_shows_no_task_words(tmp_path, monkeypatch, capsys):
+    picture = snap_env(tmp_path, monkeypatch, NEXTBOX_LOCAL_READ="direct")
+    monkeypatch.setattr(local_ai, "_transport", lambda: ollama([]))
+    assert cli.main(["snap", "try", str(picture), "--marks", "simple"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[1].startswith("Way of reading: direct ") and "Row 1: done, 93% sure" in out
+    monkeypatch.setenv("NEXTBOX_LOCAL_READ", "sideways")
+    assert cli.main(["snap", "try", str(picture)]) == 1
+    assert capsys.readouterr().err.strip() == local_ai.UNKNOWN_READ

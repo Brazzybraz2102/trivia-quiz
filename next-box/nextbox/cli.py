@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import functools
 import getpass
 import json
 import os
@@ -470,12 +472,47 @@ def snap_problem(settings) -> str | None:
 
 
 MARK_WORDS = {"done": "done", "tomorrow": "move to tomorrow", "drop": "drop", "note": "note", "none": "no mark"}
+WITH_CLOUD_NO_KEY = ("--with-cloud reads the photo with Anthropic's AI too, which needs ANTHROPIC_API_KEY in .env: "
+                     "add it, or leave out --with-cloud.")
+WITH_CLOUD_SENDS = "--with-cloud: this photo is also sent to Anthropic's AI in the cloud ({model}), as a baseline."
+NOTHING_CHANGED = "Nothing was changed: no task, journal page or read-back was saved."
 
 
-def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.VisionFn | None = None) -> int:
+def _failed_words(exc: Exception) -> str:
+    """Why reading the photo failed, in one sentence: a ReadBackFailed's own words (never the reply), else the
+    error's kind only (the cloud's words could quote the reply)."""
+    if isinstance(exc, scan.ReadBackFailed):
+        why = str(exc)
+        return why if why.endswith((".", "?")) else f"Reading the photo didn't work ({why})."
+    return f"Reading the photo didn't work ({type(exc).__name__})."
+
+
+def _row_lines(read: scan.ReadBack, tasks: list[str] | None, marks: list[dict], which_marks: str,
+               indent: str = "") -> list[str]:
+    """One line per row: "Row N: <task words, when the way of reading has them> — <mark>, NN% sure"."""
+    if not read.rows:
+        return [f"{indent}Rows: none read"]
+    out = []
+    for i, r in enumerate(read.rows):
+        own = marks[r.which - 1] if 0 < r.which <= len(marks) else None
+        mark = MARK_WORDS.get(r.mark, r.mark) + (f" (your mark {own.get('symbol') or 'a line through'})" if own
+                                                 and which_marks != "simple" else "")
+        odd = f", looks {r.note}" if r.note else ""
+        words = (tasks[i] if tasks and i < len(tasks) else "") or ""
+        task = f"{words or '(no words read)'} — " if tasks is not None else ""
+        out.append(f"{indent}Row {r.row}: {task}{mark}, {round(r.confidence * 100)}% sure{odd}")
+    return out
+
+
+def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.VisionFn | None = None, *,
+             compare: bool = False, with_cloud: bool = False) -> int:
     """`nextbox snap try PHOTO`: read one photo with the AI Snap uses and print, in plain words, what it read. For
     the owner's own terminal: it changes nothing (no task, journal page, read-back or event) and nothing it read is
-    written anywhere but this screen. Every problem is one sentence and exit 1, never a traceback."""
+    written anywhere but this screen. Every problem is one sentence and exit 1, never a traceback.
+
+    With the local AI it reads the way NEXTBOX_LOCAL_READ says and, for "rows" and "two-step", shows each row's
+    task words too. --compare reads it every way the local AI can (local_ai.STRATEGIES), one after the other;
+    --with-cloud adds Anthropic's read-back as a baseline (only with a key, and it says so first)."""
     import time
 
     from . import local_ai
@@ -483,7 +520,17 @@ def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.
     if settings.hosted:
         print(SNAP_TRY_HOSTED, file=sys.stderr)
         return 1
-    problem = None if vision else snap_problem(settings)
+    if with_cloud and not compare:
+        print("--with-cloud goes with --compare: nextbox snap try PHOTO --compare --with-cloud", file=sys.stderr)
+        return 1
+    if compare:
+        local_settings = dataclasses.replace(settings, ai=local_ai.LOCAL)  # whatever NEXTBOX_AI says
+        problem = local_ai.setup_problem(local_settings, strategy_too=False)
+        if not problem and with_cloud and not settings.anthropic_api_key:
+            problem = WITH_CLOUD_NO_KEY
+    else:
+        local_settings = settings
+        problem = None if vision else snap_problem(settings)
     if problem:
         print(problem, file=sys.stderr)
         return 1
@@ -498,28 +545,26 @@ def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.
         print(str(exc), file=sys.stderr)
         return 1
     marks = effective(prefs) if which_marks == "mine" else effective({"mark_style": which_marks})
-    fn = vision or scan.vision_for(settings, marks)
+    if compare:
+        return _snap_compare(settings, local_settings, data, media, marks, which_marks, with_cloud)
+    way = local_ai.read_strategy(settings) if vision is None and local_ai.uses_local(settings) else None
     start = time.monotonic()
+    tasks = None
     try:
-        read = fn(data, media, [])
-    except scan.ReadBackFailed as exc:  # its own words, and never the reply
-        why = str(exc)
-        print(why if why.endswith((".", "?")) else f"Reading the photo didn't work ({why}).", file=sys.stderr)
-        return 1
-    except Exception as exc:  # the cloud's errors: their kind only (their words could quote the reply)
-        print(f"Reading the photo didn't work ({type(exc).__name__}).", file=sys.stderr)
+        if way:
+            read, tasks = local_ai.read(settings, marks, data, [])
+        else:
+            read = (vision or scan.vision_for(settings, marks))(data, media, [])
+    except Exception as exc:
+        print(_failed_words(exc), file=sys.stderr)
         return 1
     took = time.monotonic() - start
     print(f"Read by {local_ai.describe(settings)} in {took:.1f} seconds.")
+    if way:
+        print(f"Way of reading: {way} (NEXTBOX_LOCAL_READ; compare them all with --compare)")
     print(f"Ticket code: {read.label_code or 'none read'}")
-    if not read.rows:
-        print("Rows: none read")
-    for r in read.rows:
-        own = marks[r.which - 1] if 0 < r.which <= len(marks) else None
-        mark = MARK_WORDS.get(r.mark, r.mark) + (f" (your mark {own.get('symbol') or 'a line through'})" if own
-                                                 and which_marks != "simple" else "")
-        odd = f", looks {r.note}" if r.note else ""
-        print(f"Row {r.row}: {mark}, {round(r.confidence * 100)}% sure{odd}")
+    for line in _row_lines(read, tasks, marks, which_marks):
+        print(line)
     if read.notes.strip():
         print("Notes:")
         for line in read.notes.splitlines():
@@ -527,8 +572,46 @@ def snap_try(settings, photo: Path, which_marks: str, prefs: dict, vision: scan.
     else:
         print("Notes: none")
     print(f"Win: {read.win.strip() or 'none'}")
-    print("Nothing was changed: no task, journal page or read-back was saved.")
+    print(NOTHING_CHANGED)
     return 0
+
+
+def _snap_compare(settings, local_settings, data: bytes, media: str, marks: list[dict], which_marks: str,
+                  with_cloud: bool) -> int:
+    """`snap try --compare`: the photo read every way the local AI can, then (--with-cloud) by Anthropic's AI.
+    Each: its name, seconds, the code and its rows; a way that fails says why in one sentence and the next goes
+    on. Notes and the win aren't shown here (`snap try` alone shows them)."""
+    import time
+
+    from . import local_ai
+    if with_cloud:  # first, before anything is read
+        print(WITH_CLOUD_SENDS.format(model=settings.vision_model))
+    print(f"Reading the photo {len(local_ai.STRATEGIES)} ways with {local_ai.describe(local_settings)}: "
+          f"{', '.join(local_ai.STRATEGIES)}. NEXTBOX_LOCAL_READ is {local_ai.read_strategy(settings)}.")
+    ways: list[tuple[str, object]] = [
+        (way, functools.partial(local_ai.read, local_settings, marks, data, [], strategy=way))
+        for way in local_ai.STRATEGIES]
+    if with_cloud:
+        cloud = scan.claude_vision(dataclasses.replace(settings, ai=local_ai.CLOUD), marks)
+        ways.append((f"cloud ({settings.vision_model})",
+                     lambda: local_ai.Reading(cloud(data, media, []), None)))
+    worked = 0
+    for name, go in ways:
+        print()
+        start = time.monotonic()
+        try:
+            read, tasks = go()
+        except Exception as exc:
+            print(f"{name}: {_failed_words(exc)}")
+            continue
+        worked += 1
+        print(f"{name}: {time.monotonic() - start:.1f} seconds")
+        print(f"  Ticket code: {read.label_code or 'none read'}")
+        for line in _row_lines(read, tasks, marks, which_marks, indent="  "):
+            print(line)
+    print()
+    print(NOTHING_CHANGED)
+    return 0 if worked else 1
 
 
 # Still allowed once Next Box has moved to another PC: none of them serves, prints or changes anything.
@@ -568,6 +651,10 @@ def main(argv: list[str] | None = None) -> int:
     st.add_argument("photo", type=Path)
     st.add_argument("--marks", default="mine", choices=["mine", *PRESETS],
                     help="whose marks to read: yours (from Settings, the default) or a preset like simple")
+    st.add_argument("--compare", action="store_true",
+                    help="read it every way the local AI can (direct, rows, two-step, think) and print each")
+    st.add_argument("--with-cloud", action="store_true",
+                    help="with --compare: also read it with Anthropic's AI as a baseline (sends the photo there)")
     cf = sub.add_parser("confirm", help="review a scan's pending items one by one")
     cf.add_argument("scan_id")
     sub.add_parser("serve", help="run the HTTP server")
@@ -788,7 +875,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"#{r['id']}  {r['created_at']}  {r['kind']:<5} {r['source']:<6} {r['title'][:40]}{flag}")
             return 0
         if args.cmd == "snap":
-            return snap_try(settings, args.photo, args.marks, ctx.prefs)
+            return snap_try(settings, args.photo, args.marks, ctx.prefs, compare=args.compare,
+                            with_cloud=args.with_cloud)
         if args.cmd == "scan":
             problem = snap_problem(settings)
             if problem:  # reading a photo needs a key or a local AI: say so instead of failing
