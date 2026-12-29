@@ -10,6 +10,7 @@ npm run test:browser   # every screen at every level; needs Playwright
 ```
 
 - `js/logic.js`: levels, modules, prices and every rule. Start here to change what a level includes.
+- `js/tactics.js`: plays: steps, styles of play, how each side reacts to the ball, and the simulated attack. `js/board.js` draws and animates them.
 - `js/seed.js`: the sample program. `js/store.js`: saving in the browser.
 - `js/views-*.js`: the screens. `js/ui.js`: dialogs and shared pieces. `js/app.js`: actions and navigation.
 

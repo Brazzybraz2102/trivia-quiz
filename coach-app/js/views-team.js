@@ -1,5 +1,6 @@
 import * as L from './logic.js';
 import { head, btn, tag, chips, empty } from './ui.js';
+import { plays, tabs, thumb } from './views-board.js';
 const { html, fmt, clock, when, TODAY } = L;
 
 const player = (s, id) => s.players.find(p => p.id === id);
@@ -87,13 +88,14 @@ export function lineup(s) {
 }
 
 export function practice(s, ui) {
+  if (ui.tab === 'plays') return plays(s, ui);
   const pl = s.plans.find(p => p.id === ui.plan) || s.plans[0];
   const total = pl && L.minutes(pl), over = pl && total - (+pl.target || 0);
-  return html`${head('Practice plans', 'Build a session block by block and see where the time goes.', btn('New plan', 'plan'))}
+  return html`${head('Practice plans', 'Build a session block by block and see where the time goes.', btn('New plan', 'plan'))}${tabs('sessions')}
   ${pl ? html`<div class="tools">${chips(s.plans.slice().sort((a, b) => a.date.localeCompare(b.date)).map(p => [p.id, `${fmt(p.date)}: ${p.title}`]), pl.id, 'pick-plan')}</div>
   <section class="plan"><div class="head"><div><h2>${pl.title}</h2><p>${pl.focus}</p></div><div class="btns">${btn('Copy plan', 'dup-plan', pl.id, 'ghost')}${btn('Edit details', 'plan', pl.id, 'ghost')}</div></div>
   <p><b class="figure">${total}</b> of ${pl.target} minutes planned${over > 0 ? html`. <b class="late">${over} over</b>` : over < 0 ? `. ${-over} left` : ''}</p>
-  <ol class="blocks">${pl.blocks.map((b, i) => html`<li><span class="min" style="--h:${Math.max(48, b.min * 3.2)}px"><b>${b.min}</b> min</span><div><button type="button" class="link" data-act="block" data-id="${i}">${b.name}</button><small>${b.note}</small></div><span class="btns"><button type="button" class="ghost" data-act="up" data-id="${i}" aria-label="Move ${b.name} up" ${i ? '' : html`disabled`}>Up</button><button type="button" class="ghost" data-act="down" data-id="${i}" aria-label="Move ${b.name} down" ${i < pl.blocks.length - 1 ? '' : html`disabled`}>Down</button></span></li>`)}</ol>${btn('Add block', 'block')}</section>`
+  <ol class="blocks">${pl.blocks.map((b, i) => html`<li><span class="min" style="--h:${Math.max(48, b.min * 3.2)}px"><b>${b.min}</b> min</span><div><button type="button" class="link" data-act="block" data-id="${i}">${b.name}</button><small>${b.note}</small></div>${(d => (d ? html`<button type="button" class="mini-play" data-act="open-play" data-id="${d.id}" aria-label="Open the play ${d.name}">${thumb(s, d)}</button>` : btn('Draw it', 'draw-block', i, 'ghost')))(s.boards.find(x => x.id === b.play))}<span class="btns"><button type="button" class="ghost" data-act="up" data-id="${i}" aria-label="Move ${b.name} up" ${i ? '' : html`disabled`}>Up</button><button type="button" class="ghost" data-act="down" data-id="${i}" aria-label="Move ${b.name} down" ${i < pl.blocks.length - 1 ? '' : html`disabled`}>Down</button></span></li>`)}</ol>${btn('Add block', 'block')}</section>`
   : empty('No practice plans', 'Start with the next session on your schedule.', 'plan', 'New plan')}`;
 }
 

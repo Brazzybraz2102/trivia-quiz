@@ -2,6 +2,9 @@ import * as L from './logic.js';
 import { load, save, start } from './store.js';
 import { PROGRAM } from './program.js';
 import { openForm, closeDialog, toast } from './ui.js';
+import * as T from './tactics.js';
+import { mount, run, live } from './board.js';
+import { who } from './views-board.js';
 import * as team from './views-team.js';
 import * as college from './views-college.js';
 import * as admin from './views-admin.js';
@@ -18,6 +21,9 @@ const ui = { pos: 'All', type: 'All', gear: 'All', rpos: 'All', ctype: 'All', fb
 const screenName = () => [...L.MODULES, ...EXTRA].find(m => m.id === route).name;
 
 function render() {
+  stop?.(); stop = null;
+  const a = document.activeElement, keep = a?.closest?.('#main') && (a.id ? `#${CSS.escape(a.id)}` : a.dataset.tok ? `[data-tok="${a.dataset.tok}"]` : a.dataset.act ? `[data-act="${a.dataset.act}"][data-id="${CSS.escape(a.dataset.id ?? '')}"]` : null);
+  const shut = [...document.querySelectorAll('#main details:not([open])')].map(d => d.id);
   const mods = L.MODULES.filter(m => L.has(s.level, m.id));
   const link = m => html`<a href="#${m.id}" ${m.id === route ? html`aria-current="page"` : ''}>${m.name}${m.id === 'feedback' && s.feedback.length ? ` (${s.feedback.length})` : ''}</a>`;
   $('nav').innerHTML = String(html`${mods.map(link)}<hr>${EXTRA.map(link)}`);
@@ -27,7 +33,23 @@ function render() {
   $('main').innerHTML = String(route === 'home' ? html`${view}${box}` : html`${box}${view}`);
   $('who').textContent = s.profile.name;
   document.title = `${screenName()} - Touchline`;
+  for (const id of shut) if ($(id)) $(id).open = false;
+  const play = $('board') && curPlay();
+  if (play) mount($('board'), { play, i: ui.step, opts: boardOpts(play), change: changePlay, select: id => { ui.sel = id; render(); }, busy: () => !!stop });
+  if (keep) $('main').querySelector(keep)?.focus({ preventScroll: true });
 }
+let stop = null; // ends the running animation
+const curPlay = () => s.boards.find(b => b.id === ui.play);
+const boardOpts = p => ({ edit: true, sel: ui.sel, who: who(s, p), runSolid: s.runSolid });
+/** Every edit to a play goes through here so it can be undone. */
+function changePlay(fn) {
+  const p = curPlay();
+  (ui.hist ??= []).push({ p: structuredClone(p), step: ui.step });
+  if (ui.hist.length > 60) ui.hist.shift();
+  commit(() => fn(p));
+}
+function openPlay(id) { Object.assign(ui, { tab: 'plays', play: id, step: 0, sel: null, hist: [] }); if (route === 'practice') { render(); scrollTo(0, 0); } else location.hash = 'practice'; }
+const addPlay = p => { const x = { id: uid(), ...p }; s.boards.push(x); persist(); openPlay(x.id); return x; };
 function persist() {
   if (!save(s) && !warned) { warned = true; toast('This browser is blocking storage, so changes will be lost when you close the page.'); }
 }
@@ -108,8 +130,42 @@ const ACT = {
   'dup-plan': id => commit(() => { const c = structuredClone(s.plans.find(p => p.id === id)); c.id = uid(); c.title += ' (copy)'; s.plans.push(c); ui.plan = c.id; }, 'Plan copied'),
   block: i => {
     const p = curPlan(), b = i === '' ? null : p.blocks[i];
-    openForm({ title: b ? b.name : 'Add block', value: b || { min: 15 }, fields: [F('name', 'Activity', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 }), F('note', 'Coaching points', 'area')],
+    openForm({ title: b ? b.name : 'Add block', value: b || { min: 15 }, fields: [F('name', 'Activity', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 }), sel('play', 'Drawing', [['', 'None'], ...s.boards.map(x => [x.id, x.name])]), F('note', 'Coaching points', 'area')],
       save: v => commit(() => { if (b) Object.assign(b, v); else p.blocks.push(v); }, 'Saved'), del: b && (() => commitUndo(() => p.blocks.splice(i, 1), `Deleted ${b.name}`)) });
+  },
+  'draw-block': i => { const b = curPlan().blocks[i], p = T.STARTS.match.make(s.lineup.primary); p.name = b.name; b.play = addPlay(p).id; persist(); },
+
+  tab: id => { ui.tab = id; ui.play = null; render(); },
+  'open-play': openPlay, 'close-play': () => { ui.play = null; render(); },
+  'new-play': k => addPlay(T.STARTS[k].make(s.lineup.primary)),
+  'name-play': id => { const p = s.boards.find(b => b.id === id); openForm({ title: 'Rename play', value: p, fields: [F('name', 'Name', 'text', { req: true, wide: true })], save: v => commit(() => { p.name = v.name; }, 'Renamed') }); },
+  'dup-play': id => { const { id: _, ...p } = structuredClone(s.boards.find(b => b.id === id)); p.name += ' (copy)'; addPlay(p); toast('Copied. You\u2019re editing the copy.'); },
+  'del-play': id => { const n = s.boards.find(b => b.id === id).name; ui.play = null; commitUndo(() => { s.boards = s.boards.filter(b => b.id !== id); for (const pl of s.plans) for (const b of pl.blocks) if (b.play === id) b.play = ''; }, `Deleted ${n}`); },
+  step: k => { ui.step = +k; render(); },
+  'add-step': () => { if (curPlay().frames.length >= 20) { toast('A play can have up to 20 steps.'); return; } ui.sel = null; changePlay(p => { ui.step = T.addStep(p, ui.step); }); },
+  'del-step': () => changePlay(p => { ui.step = T.removeStep(p, ui.step); }),
+  'undo-play': () => { const h = ui.hist.pop(); if (!h) return; s.boards[s.boards.findIndex(b => b.id === h.p.id)] = h.p; ui.step = h.step; ui.sel = null; persist(); render(); },
+  give: id => changePlay(p => { p.frames[ui.step].ball = { h: id }; }),
+  unmove: id => changePlay(p => { const f = p.frames[ui.step]; if (id === 'ball') delete f.ball; else delete f.pos[id]; delete f.bend[id]; }),
+  'remove-tok': id => { ui.sel = null; changePlay(p => { if (p.gear.some(g => g.id === id)) p.gear = p.gear.filter(g => g.id !== id); else if (p.extra.some(e => e.id === id)) p.extra = p.extra.filter(e => e.id !== id); else p.off.push(id); for (const f of p.frames) { delete f.pos[id]; delete f.bend[id]; } }); },
+  'add-tok': k => changePlay(p => {
+    const n = p.gear.length + p.extra.length, x = 34 + ((n * 7) % 29) - 14, y = (p.view === 'own' ? 76 : p.view === 'half' ? 34 : 56) + ((n * 5) % 13) - 6, id = uid();
+    if (['att', 'def', 'neutral'].includes(k)) p.extra.push({ id, side: k, n: k === 'neutral' ? 'N' : 1 + Math.max(p[k].shape ? 11 : 0, ...p.extra.filter(e => e.side === k).map(e => +e.n || 0)), x, y });
+    else p.gear.push(k === 'zone' ? { id, kind: k, x: x - 7, y: y - 7, w: 14, h: 14 } : { id, kind: k, x, y });
+    ui.sel = id;
+  }),
+  us: v => changePlay(p => { p.us = v; }), 'field-view': v => changePlay(p => { p.view = v; }), speed: v => { ui.speed = v; if (stop) for (const b of document.querySelectorAll('[data-act=speed]')) b.setAttribute('aria-pressed', b.dataset.id === v); else render(); },
+  loop: () => { ui.loop = !ui.loop; const b = document.querySelector('[data-act=loop]'); b.textContent = `Repeat ${ui.loop ? 'on' : 'off'}`; b.setAttribute('aria-pressed', ui.loop); },
+  simulate: () => { const p = curPlay(); if (!T.tokens(p).some(t => t.side === 'att' && t.pos !== 'GK')) { toast('Pick a formation for the offense first, or add attackers.'); return; } const from = ui.step; ui.sel = null; changePlay(x => { T.simulate(x, from); }); ui.step = from; ACT.play(); },
+  play: () => {
+    if (stop) { ui.step = stop(); stop = null; render(); return; }
+    const p = curPlay(), n = p.frames.length; if (n < 2) return;
+    ui.sel = null;
+    stop = run($('board'), p, { from: ui.step >= n - 1 ? 0 : ui.step, opts: boardOpts(p), ms: () => 1500 / +(ui.speed || 1), loop: () => ui.loop,
+      onstep: k => { ui.step = k; $('hint').textContent = p.frames[k].note || `Step ${k + 1}`; document.querySelectorAll('[data-act=step]').forEach((b, j) => b.setAttribute('aria-pressed', j === k)); },
+      done: () => { stop = null; ui.step = n - 1; render(); } });
+    $('play').textContent = 'Pause'; $('hint').classList.add('live-note');
+    document.querySelector('.selbar')?.remove(); $('board').scrollIntoView({ block: 'nearest' });
   },
   up: i => swap(+i, -1), down: i => swap(+i, 1),
 
@@ -167,6 +223,13 @@ function setLevel(id) {
 }
 
 const LIVE = {
+  'team-shape': (id, v) => changePlay(p => { const side = id.slice(0, 3); p[side].shape = v; p.off = p.off.filter(x => !new RegExp(`^${side[0]}\\d`).test(x)); }),
+  'team-style': (id, v) => changePlay(p => T.setStyle(p, id.slice(0, 3), v)),
+  auto: (id, v, el) => changePlay(p => { p[id].auto = el.checked; }),
+  slide: (id, v) => { const [a, k] = id.split('.'); const p = curPlay(); if (ui.before != null) { p[a][k] = ui.before; ui.before = null; } changePlay(x => { x[a][k] = +v; }); },
+  // No redraw here: it would swallow the tap on Add step that ended the typing.
+  'step-note': (i, v) => { const p = curPlay(); (ui.hist ??= []).push({ p: structuredClone(p), step: +i }); p.frames[i].note = v.trim(); persist(); document.querySelector('[data-act=undo-play]').disabled = false; },
+  'run-solid': (_, v, el) => commit(() => { s.runSolid = el.checked; }),
   status: (id, v) => commit(() => { const p = s.players.find(x => x.id === id); p.status = v; if (v === 'Available') p.back = ''; }),
   aid: (id, v) => commit(() => { s.players.find(x => x.id === id).aid = Math.min(100, Math.max(0, +v || 0)); }),
 };
@@ -174,9 +237,15 @@ const LIVE = {
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) ACT[b.dataset.act](b.dataset.id ?? ''); });
 document.addEventListener('change', e => {
   const c = e.target.dataset.change;
-  if (c) { const id = e.target.id; LIVE[c](e.target.dataset.id, e.target.value); $(id)?.focus(); }
+  if (c) { const id = e.target.id; LIVE[c](e.target.dataset.id, e.target.value, e.target); $(id)?.focus(); }
 });
 document.addEventListener('input', e => {
+  const slide = e.target.dataset.live;
+  if (slide && !stop) { // redraw while the slider moves; the change event saves it
+    const [a, k] = slide.split('.'), p = curPlay(); ui.before ??= p[a][k]; p[a][k] = +e.target.value;
+    e.target.previousElementSibling.querySelector('b').textContent = e.target.value;
+    const st = T.resolve(p); $('board').querySelector('.live').innerHTML = live(p, st, ui.step, boardOpts(p)); document.querySelector('.peek .live').innerHTML = live(p, st, ui.step, { ...boardOpts(p), edit: false });
+  }
   if (e.target.id !== 'q') return;
   ui.q = e.target.value; const at = e.target.selectionStart; render(); const q = $('q'); q.focus(); q.setSelectionRange(at, at);
 });

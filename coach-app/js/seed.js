@@ -1,4 +1,6 @@
 // Invented sample program. No real person, school or record.
+import { samplePlays } from './tactics.js';
+
 export function seed() {
   // num, name, position, year, foot, status, back, note, aid %
   const P = [
@@ -63,12 +65,12 @@ export function seed() {
     { id: 'pl1', title: 'Playing through a high press', date: '2026-10-13', target: 105, focus: 'Wexcombe press with three. Find the free fullback early.', blocks: [
       { name: 'Activation and passing patterns', min: 15, note: 'Two touch, open body before receiving' },
       { name: '5v2 into 5v3', min: 15, note: 'Third player arrives on the coach\u2019s call' },
-      { name: 'Build-out 8v6', min: 25, note: 'Start with the keeper. Goal is crossing halfway under control' },
+      { name: 'Build-out 8v6', min: 25, play: 'b-press', note: 'Start with the keeper. Goal is crossing halfway under control' },
       { name: 'Phase play down the left', min: 20, note: 'Inés high, Camille drops into the gap' },
       { name: '11v11, conditioned', min: 25, note: 'Red presses with three up' },
     ] },
     { id: 'pl2', title: 'Set pieces and walk-through', date: '2026-10-14', target: 60, focus: 'Light legs. Know every job.', blocks: [
-      { name: 'Rondo', min: 10, note: '' }, { name: 'Attacking corners', min: 15, note: 'Near-post flick, then the short option' },
+      { name: 'Rondo', min: 10, play: 'b-rondo', note: '' }, { name: 'Attacking corners', min: 15, play: 'b-corner', note: 'Near-post flick, then the short option' },
       { name: 'Defending corners', min: 15, note: 'Three zonal, five marking' }, { name: 'Shape walk-through', min: 15, note: 'Both formations' },
     ] },
   ];
@@ -123,7 +125,7 @@ export function seed() {
     { id: 't2', title: 'at Lowell Point', date: '2026-10-23', leave: '14:00', back: '19:00', transport: 'Coach bus, 56 seats', hotel: 'Not booked', budget: 6200, spent: 0, plan: 'Friday travel, Saturday 1:00 pm kickoff', party: [] },
   ];
   return {
-    v: 1, level: 'college', team: 'Larkfield Herons', aidBudget: 14, players, events, plans, gear, recruits, opps, staff, trips, feedback: [],
+    v: 1, boards: samplePlays(), runSolid: false, level: 'college', team: 'Larkfield Herons', aidBudget: 14, players, events, plans, gear, recruits, opps, staff, trips, feedback: [],
     profile: { name: '', title: 'Head coach', conference: '', field: 'Heron Stadium', style: '' },
     lineup: { shape: '4-3-3', primary: '4-3-3', slots: { '4-3-3': [['p1', 'p22'], ['p3', 'p19'], ['p4', 'p12'], ['p16', 'p5'], ['p2', 'p12'], ['p6', 'p18'], ['p8', 'p14'], ['p10', 'p15'], ['p11', 'p23'], ['p9', 'p17'], ['p7', 'p20']] } },
   };

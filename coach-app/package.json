@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8123",
-    "test": "node --test test/logic.test.js",
+    "test": "node --test test/logic.test.js test/tactics.test.js",
     "test:browser": "node test/browser.cjs"
   }
 }

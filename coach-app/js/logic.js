@@ -22,7 +22,7 @@ export const MODULES = [
   { id: 'roster', name: 'Roster', from: 'local', what: 'Players, availability and attendance' },
   { id: 'schedule', name: 'Schedule', from: 'local', what: 'Matches, practices and taking attendance' },
   { id: 'lineup', name: 'Lineup', from: 'club', what: 'Formation and depth at every position' },
-  { id: 'practice', name: 'Practice plans', from: 'club', what: 'Sessions built block by block' },
+  { id: 'practice', name: 'Practice plans', from: 'club', what: 'Sessions, and animated plays on the field' },
   { id: 'gear', name: 'Equipment', from: 'club', what: 'Who has what and when it is due' },
   { id: 'recruiting', name: 'Recruiting', from: 'college', what: 'Recruits from first look to commitment' },
   { id: 'scouting', name: 'Scouting', from: 'college', what: 'Opponent reports and game plans' },
@@ -182,4 +182,6 @@ export const money = n => (+n || 0).toLocaleString('en-US', { style: 'currency',
 class Html { constructor(s) { this.s = s; } toString() { return this.s; } }
 export const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const out = v => (v instanceof Html ? v.s : Array.isArray(v) ? v.map(out).join('') : v === false || v == null ? '' : esc(v));
+/** For markup this app built itself. Never pass it anything a person typed. */
+export const raw = s => new Html(s);
 export const html = (parts, ...vals) => new Html(parts.reduce((a, p, i) => a + out(vals[i - 1]) + p));
