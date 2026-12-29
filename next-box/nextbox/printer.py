@@ -5,7 +5,9 @@ Drivers:
   escpos      ESC/POS receipt-style printers (Epson TM, Star, most 58/80 mm printers)
   zpl         Zebra and other ZPL label printers
   tspl        TSC, Munbyn, iDPRT, Xprinter and other TSPL label printers
-  cups        any printer installed on this computer (Dymo, Rollo, USB printers with a driver)
+  cups        any printer installed on this computer (Dymo, Rollo, USB printers with a driver): a PNG to lp
+  system      a printer set up on this computer (CUPS: AirPrint, IPP Everywhere or its own driver), sent one
+              PDF at exactly its media's size (exact_pdf, sysprint.print_pdf), no scaling
 
 Every real send goes through `_send_raster`, the single choke point tests guard.
 """
@@ -69,7 +71,14 @@ DRIVERS = {
              "width": 812, "dpi": 203},
     "cups": {"name": "Any printer installed on this computer (CUPS)", "address": "printer name from lpstat -p",
              "width": 696, "dpi": 300},
+    "system": {"name": "A printer set up on this computer (AirPrint, IPP Everywhere or its driver)",
+               "address": "its name on this computer (nextbox printers system)", "width": 732, "dpi": 300},
 }
+# A system printer's profile (SPEC §14, System printers): how its pictures are made, and which way up.
+STYLES = ("thermal", "gray", "color")  # thermal: black dots only (sharp text, dithered pictures)
+ORIENTATIONS = ("portrait", "landscape")
+PAPER_MIN_MM = 120.0  # a sheet at least this wide is paper (Letter, A4, A5), laid out like Print on paper
+STICKER_INFO = "nextbox_sticker"  # Image.info key: this part is one sticker (paper lays stickers out in a grid)
 
 
 @dataclass
@@ -88,11 +97,19 @@ class PrinterConfig:
     gap_mm: float = 2.0              # tspl gap between labels
     cut: bool = True
     extra: dict = field(default_factory=dict)
+    # The "system" kind only (a CUPS queue on this computer). Older rows don't have these: the defaults fill in.
+    queue: str = ""                  # the queue's name on this computer (address holds the same name)
+    media: str = ""                  # the media size exactly as CUPS names it (lp -o media=...)
+    media_w_mm: float = 0.0          # its width
+    media_h_mm: float = 0.0          # its length; 0 = a continuous roll (each label as long as it needs)
+    media_roll: bool = False
+    style: str = ""                  # thermal, gray or color (STYLES)
+    orientation: str = "portrait"    # landscape: the ticket runs along a sheet's long side
 
     def public(self, admin: bool = False) -> dict:
         d = asdict(self)
         if not admin:
-            for k in ("address", "model", "label", "extra"):
+            for k in ("address", "model", "label", "extra", "queue", "media"):
                 d.pop(k, None)
         return d
 
@@ -120,6 +137,13 @@ def is_reachable(target: str | PrinterConfig, timeout: float = 2.0) -> bool:
         if cfg.driver == "cups":
             return bool(shutil.which("lpstat")) and subprocess.run(
                 ["lpstat", "-p", cfg.address], capture_output=True, timeout=5).returncode == 0
+        if cfg.driver == "system":
+            from . import sysprint
+            try:
+                queue = next((q for q in sysprint.list_queues() if q.name == (cfg.queue or cfg.address)), None)
+            except sysprint.SysPrintError:
+                return False
+            return bool(queue and queue.accepting and queue.enabled)
         if _is_device(cfg.address):
             return Path(cfg.address).exists()
         if cfg.address.startswith("usb://"):
@@ -202,6 +226,50 @@ def die_cut_spec(cfg: PrinterConfig):
     return spec if spec and spec.form_factor in (FormFactor.DIE_CUT, FormFactor.ROUND_DIE_CUT) else None
 
 
+def media_layout(cfg: PrinterConfig) -> str:
+    """A system printer's media: "roll" (continuous), "label" (one size: die-cut labels, 4 × 6 in) or "paper"
+    (Letter, A4, A5: laid out like Print on paper). "" for every other driver."""
+    if cfg.driver != "system":
+        return ""
+    if cfg.media_roll or not cfg.media_h_mm:
+        return "roll"
+    return "paper" if min(cfg.media_w_mm, cfg.media_h_mm) >= PAPER_MIN_MM else "label"
+
+
+def _mm_dots(mm: float, dpi: int) -> int:
+    return max(1, round(mm * dpi / 25.4))
+
+
+def drawing_width(cfg: PrinterConfig) -> int:
+    """How many dots wide a system printer's ticket is drawn: its media's width at its resolution (the long
+    side, landscape). Paper keeps the label width: Print on paper's layout lays it out on the page."""
+    from .render import WIDTH
+    layout = media_layout(cfg)
+    if layout == "paper":
+        return WIDTH
+    side = cfg.media_h_mm if layout == "label" and cfg.orientation == "landscape" else cfg.media_w_mm
+    return _mm_dots(side, cfg.dpi)
+
+
+def label_size(cfg: PrinterConfig) -> tuple[int, int, bool] | None:
+    """(width, height in dots, round?) of one fixed-size label, or None for a continuous roll (or paper)."""
+    spec = die_cut_spec(cfg)
+    if spec is not None:
+        from brother_ql.labels import FormFactor
+        w, h = spec.dots_printable
+        return w, h, spec.form_factor == FormFactor.ROUND_DIE_CUT
+    if media_layout(cfg) == "label":
+        w, h = _mm_dots(cfg.media_w_mm, cfg.dpi), _mm_dots(cfg.media_h_mm, cfg.dpi)
+        return (h, w, False) if cfg.orientation == "landscape" else (w, h, False)
+    return None
+
+
+def image_style(cfg: PrinterConfig) -> str:
+    """How render.finalize makes this printer's picture: every driver but "system" prints 1-bit at a plain
+    threshold, as always; a system printer by its profile's style."""
+    return (cfg.style or "thermal") if cfg.driver == "system" else "threshold"
+
+
 def _ink_box(img: Image.Image) -> tuple[int, int, int, int] | None:
     """The box around everything that isn't (near) white, or None for a blank image."""
     return img.convert("L").point(lambda p: 255 if p < 250 else 0).getbbox()
@@ -265,13 +333,11 @@ def label_pages(img: Image.Image, cfg: PrinterConfig, code: str | None = None) -
     each of those labels says "n/N  #code" along its bottom edge, so any one of them can be snapped
     and read back. `code` is the ticket's code (default: the one with_code put on the image).
     A round label gets the whole ticket, shrunk and centred inside its circle."""
-    spec = die_cut_spec(cfg)
-    if spec is None:
+    size = label_size(cfg)
+    if size is None:
         return [img]
-    from brother_ql.labels import FormFactor
-
     from .paper import _break_at
-    w, h = spec.dots_printable
+    w, h, is_round = size
     work = img.convert("L" if img.mode in ("1", "L") else "RGB")
     code = str(img.info.get(CODE_INFO, "")) if code is None else code
 
@@ -282,10 +348,15 @@ def label_pages(img: Image.Image, cfg: PrinterConfig, code: str | None = None) -
             out.paste(piece, at)
         if stamp:
             _stamp(out, *stamp, code)
-        return out.point(lambda p: 0 if p < 128 else 255, mode="1") if img.mode == "1" else out
+        if img.mode != "1":
+            return out
+        if cfg.driver == "system":  # back to sharp black dots (a shrunk photo stays dithered, not blotted)
+            from .render import sharp_mono
+            return sharp_mono(out)
+        return out.point(lambda p: 0 if p < 128 else 255, mode="1")
 
     box = _ink_box(work)
-    if spec.form_factor == FormFactor.ROUND_DIE_CUT:
+    if is_round:
         if box is None:
             return [page(None)]
         work = work.crop(box)
@@ -375,9 +446,64 @@ def _send_cups(img: Image.Image, cfg: PrinterConfig) -> None:
         raise RuntimeError(f"CUPS refused the job: {r.stderr.strip()[:200]}")
 
 
-def _send_raster(img: Image.Image, target) -> None:
-    """The only function that talks to real hardware."""
+def exact_pdf(parts: Image.Image | list[Image.Image], cfg: PrinterConfig) -> bytes:
+    """A system printer's job: one PDF whose pages are exactly its media's size, nothing scaled.
+
+    A continuous roll: each page is the media's width by the ticket's own length. One-size labels (62 × 100 mm
+    die-cut, 4 × 6 in): label_pages fits and splits the ticket, one label per page. Paper (Letter, A4): Print on
+    paper's own layout (paper.single_pages, stickers on paper.sticker_sheets). Labels have no margin, and the
+    picture is placed at the printer's resolution (paper at Print on paper's 300 dpi). Landscape turns each page
+    back onto the media the way it comes out of the printer."""
+    from . import paper
+    images = parts if isinstance(parts, list) else [parts]
+    layout = media_layout(cfg)
+    if not layout:
+        raise ValueError("only a system printer takes an exact-size PDF")
+    landscape = cfg.orientation == "landscape" and layout != "roll"
+    w_mm, h_mm = cfg.media_w_mm, cfg.media_h_mm
+    if layout == "paper":
+        sheet = paper.sheet_size(h_mm if landscape else w_mm, w_mm if landscape else h_mm)
+        if any(p.info.get(STICKER_INFO) for p in images):
+            pages = paper.sticker_sheets(images, sheet)
+        else:
+            pages = [pg for p in images for pg in paper.single_pages(p, sheet, str(p.info.get(CODE_INFO, "")))]
+        dpi = paper.DPI
+    elif layout == "label":
+        pages, dpi = [pg for p in images for pg in label_pages(p, cfg)], cfg.dpi
+    else:
+        pages, dpi = images, cfg.dpi
+    if landscape:
+        pages = [p.rotate(90, expand=True) for p in pages]
+    return paper.exact_pdf([(p, (w_mm, h_mm if layout != "roll" else p.height * 25.4 / dpi)) for p in pages], dpi)
+
+
+def _system_media(img: Image.Image, cfg: PrinterConfig) -> str:
+    """What `lp -o media=` says: the chosen size, or, off a continuous roll that takes any length, this label's."""
+    from . import sysprint
+    if media_layout(cfg) != "roll":
+        return cfg.media
+    try:
+        custom = sysprint.capabilities(cfg.queue or cfg.address).custom
+    except sysprint.SysPrintError:
+        custom = True
+    return sysprint.roll_media(cfg.media_w_mm, img.height * 25.4 / cfg.dpi) if custom or not cfg.media else cfg.media
+
+
+def _send_system(img: Image.Image | list[Image.Image], cfg: PrinterConfig) -> None:
+    from . import sysprint
+    pdf = exact_pdf(img, cfg)
+    first = img[0] if isinstance(img, list) else img
+    sysprint.print_pdf(cfg.queue or cfg.address, pdf, _system_media(first, cfg), color=cfg.style == "color")
+
+
+def _send_raster(img: Image.Image | list[Image.Image], target) -> None:
+    """The only function that talks to real hardware. A list of images is one job (a system printer's paper)."""
     cfg = target if isinstance(target, PrinterConfig) else legacy_config(target)
+    if cfg.driver == "system":
+        _send_system(img, cfg)
+        return
+    if isinstance(img, list):
+        raise ValueError("only a system printer takes several pictures as one job")
     if cfg.driver == "cups":
         _send_cups(img, cfg)
         return
@@ -402,8 +528,15 @@ def _send_raster(img: Image.Image, target) -> None:
 _thread_lock = threading.Lock()
 
 
-def print_image(img: Image.Image, settings: Settings, dry_run: bool, cfg: PrinterConfig | None = None) -> bool:
-    """Returns True if the ticket went to the printer, False for a dry run.
+def one_job(cfg: PrinterConfig) -> bool:
+    """Does a ticket's every part go to this printer as one job? A system printer with paper in it: stickers
+    share sheets, as on Print on paper, instead of a sheet each."""
+    return media_layout(cfg) == "paper"
+
+
+def print_image(img: Image.Image | list[Image.Image], settings: Settings, dry_run: bool,
+                cfg: PrinterConfig | None = None) -> bool:
+    """Returns True if the ticket went to the printer, False for a dry run. A list is one job (one_job).
 
     One job at a time across every printer: overlapping sends from two people (or the CLI and
     the server) would garble or drop labels.

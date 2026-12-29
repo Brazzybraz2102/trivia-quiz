@@ -321,6 +321,12 @@ class PrinterBody(BaseModel):
     label_height_mm: float | None = None
     gap_mm: float | None = None
     cut: bool | None = None
+    # A system printer (driver "system", a CUPS queue on this computer): the media's size is read from what the
+    # printer says it has (sysprint.capabilities), never typed.
+    queue: str | None = None
+    media: str | None = None
+    style: str | None = None
+    orientation: str | None = None
 
 
 # Shown to everyone once; their "I understand" is recorded. Bump the version if it changes.
@@ -1883,8 +1889,12 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         return Response(content=data, media_type="image/png", headers=headers)
 
     @app.get("/printed/{label_id}/pdf")
-    def printed_pdf(label_id: str, paper: str = "", caller: Caller = Depends(auth)):
-        """Print on paper: the ticket laid out on a Letter or A4 page, for any printer."""
+    def printed_pdf(label_id: str, paper: str = "", fit: str = "", width_mm: float = 0, height_mm: float = 0,
+                    caller: Caller = Depends(auth)):
+        """Print on paper: the ticket laid out on a Letter or A4 page, for any printer. `fit=label`: a PDF at the
+        label's own size instead, for a phone's print dialog (AirPrint, Mopria) to a label printer: `width_mm`
+        (default: the width of the printer it was made for, else 62) by the ticket's length, or by `height_mm`
+        for one-size labels (62 × 100). Either way nothing is sent to a printer: the person prints it."""
         from . import paper as paper_pdf
         label_id = normalize_id(label_id)
         if not re.fullmatch(r"[A-Z0-9-]{4,16}", label_id):
@@ -1895,6 +1905,10 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         png = ctx.store.get_png(label_id)
         if not png:
             raise HTTPException(404)
+        if fit == "label":
+            return _label_pdf(caller, label_id, rec, png, width_mm, height_mm)
+        if fit:
+            raise HTTPException(400, "fit is label (or leave it out for paper)")
         size = paper or caller.prefs.get("paper_size", "letter")
         if size not in paper_pdf.PAGES:
             raise HTTPException(400, "paper is letter, a4, a5 or half_letter")
@@ -1907,6 +1921,38 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         events.log(caller.name, "print_paper", detail={"id": label_id, "paper": size})
         return Response(data, media_type="application/pdf",
                         headers={"Content-Disposition": f'inline; filename="next-box-{label_id}.pdf"', **PRIVATE})
+
+    def _label_pdf(caller: Caller, label_id: str, rec: dict, png: bytes, width_mm: float, height_mm: float):
+        """The ticket as a PDF at exactly its label's size (printer.exact_pdf, as a system printer gets it)."""
+        from PIL import Image
+        import io as _io
+        if not width_mm:
+            width_mm = 62.0
+            made_on = registry.get((rec.get("printer") or {}).get("id") or "", caller.household)
+            if made_on is not None and made_on.driver == "system" and made_on.media_w_mm:
+                width_mm = made_on.media_w_mm
+                height_mm = height_mm or (0 if made_on.media_roll else made_on.media_h_mm)
+            elif made_on is not None and made_on.driver == "brother_ql":
+                spec = printer.brother_label(made_on.label)
+                if spec is not None:
+                    width_mm = float(spec.tape_size[0])
+                    height_mm = height_mm or float(spec.tape_size[1] or 0)
+        if not 10 <= width_mm <= 330 or not (height_mm == 0 or 10 <= height_mm <= 1200):
+            raise HTTPException(400, "width_mm is 10 to 330, height_mm 0 (a roll) or 10 to 1200")
+        cfg = printer.PrinterConfig(id="pdf", name="PDF", driver="system", address="pdf", width_px=0, dpi=300,
+                                    media="pdf", media_w_mm=width_mm, media_h_mm=height_mm,
+                                    media_roll=not height_mm, style="gray")
+        cfg.width_px = printer.drawing_width(cfg)
+        fitted = []
+        for p in ctx.store.get_parts(label_id) or [Image.open(_io.BytesIO(png))]:
+            img = p.convert("L")
+            if printer.media_layout(cfg) != "paper" and img.width != cfg.width_px:
+                img = img.resize((cfg.width_px, max(1, round(img.height * cfg.width_px / img.width))), Image.LANCZOS)
+            fitted.append(printer.with_code(img, label_id))
+        data = printer.exact_pdf(fitted, cfg)
+        events.log(caller.name, "print_paper", detail={"id": label_id, "paper": "label"})
+        return Response(data, media_type="application/pdf",
+                        headers={"Content-Disposition": f'inline; filename="next-box-{label_id}-label.pdf"', **PRIVATE})
 
     @app.post("/scan")
     async def do_scan(photo: UploadFile = File(...), label_id: str | None = Form(default=None),

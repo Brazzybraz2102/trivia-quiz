@@ -239,6 +239,24 @@ SELECT id, json_extract(config, '$.name') AS name, json_extract(config, '$.stock
 ```
 </details>
 
+**New in 2.6.0: a system printer's profile.** A printer of the `system` kind (a printer set up on this computer,
+SPEC §14) keeps seven more keys in `printers.config`: `queue` (its name on this computer), `media` (the size as
+CUPS names it, like `oe_62x100mm` or `Letter`), `media_w_mm`, `media_h_mm` (0 for a continuous roll), `media_roll`,
+`style` (`thermal`, `gray` or `color`) and `orientation`. They live in the JSON, so the table itself didn't change:
+no new column, nothing to migrate, and a row saved by an older version simply doesn't have them (Next Box fills in
+the defaults when it reads it).
+
+**Exercise:** which printers are system printers, and what size is loaded in each?
+
+<details><summary>Show answer</summary>
+
+```sql
+SELECT json_extract(config, '$.name') AS name, json_extract(config, '$.queue') AS queue,
+       json_extract(config, '$.media_w_mm') AS width_mm, json_extract(config, '$.media_h_mm') AS length_mm
+FROM printers WHERE json_extract(config, '$.driver') = 'system';
+```
+</details>
+
 ## 8. Changing data: INSERT, UPDATE, DELETE (practice database only)
 
 These need `--practice --write`. Try one of each:

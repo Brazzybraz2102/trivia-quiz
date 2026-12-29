@@ -211,6 +211,21 @@ scripts/hotkey.sh '<Super><Shift>t'             # then for real
   Nothing to type but a name. **Edit** on a printer runs the same steps again from "Which labels are in it?"
   (do that when you swap a roll). Searching and reading the roll only work for printers on the Next Box
   computer's own network, so they're for staff and Home's admins.
+- **A printer set up on this computer (new in 2.6.0, the universal way):** add your printer to Ubuntu once,
+  and Next Box prints to it through Ubuntu's own printing (CUPS), which knows AirPrint, IPP Everywhere and
+  printer drivers. Open **Settings → Printers** on the Next Box computer: an AirPrint printer on your Wi-Fi
+  (like a Brother QL-1110NWB) usually shows up there by itself; if not, tap **Add** and pick it. Then:
+  ```bash
+  .venv/bin/nextbox printers system                              # its name here, and the label sizes it has
+  .venv/bin/nextbox printers system --caps Brother_QL_1110NWB    # everything it says it can do
+  ```
+  Both only ask; nothing prints. A printer it can see but that isn't added yet is listed with the one
+  command that adds it (`lpadmin -p … -E -v … -m everywhere`), for you to run if you like. Then pick it in
+  Next Box (Admin → Printers, the Advanced form: kind "A printer set up on this computer", its name as the
+  address); the label size comes from the printer. Each label goes to it as a PDF of exactly the label's size
+  (62 mm × as long as the ticket on a continuous roll, 62 × 100 mm on die-cut labels, the whole page on Letter
+  or A4), never scaled, and black-only label printers get sharp black dots (text crisp, photos dithered).
+  `nextbox doctor` says whether Ubuntu's printing is running and if the printer stopped taking jobs.
 - **Advanced (type everything yourself):** the full form is still in **Admin → Printers**, for an address
   like `/dev/usb/lp0` or a CUPS printer name, a model the steps don't list, or a print width in dots.
   Use **Test (preview)** first, then **Test print**.
@@ -421,6 +436,9 @@ continue on the next page if they're long, breaking between tasks so each task s
 Next Box never sends these to a printer itself: the person prints them.
 Next to it, **Save label image** downloads the label as a PNG (stickers: all of them in one tall
 image) to open in a label printer's own app, like Brother iPrint&Label. It never prints anything.
+Printing from a phone straight to a label printer (AirPrint on iPhone, Mopria on Android)? The same PDF at
+the label's own size is `/printed/<code>/pdf?fit=label` (62 mm wide, as long as the ticket; add
+`&width_mm=62&height_mm=100` for 62 × 100 mm labels), so the phone's print dialog doesn't shrink it onto a page.
 
 ## The journal (the daily routine)
 Print today's label, stick it on the **left page** of a paper journal, work the list, and write

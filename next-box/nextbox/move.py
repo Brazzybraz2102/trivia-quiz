@@ -706,7 +706,7 @@ def _network_printers(conn, printer_ip: str) -> tuple[list[tuple[str, str]], lis
         name, address = str(config.get("name") or "Printer")[:40], str(config.get("address") or "").strip()
         if not address or address == EXAMPLE_PRINTER_IP:
             continue
-        if config.get("driver") == "cups" or address.startswith(("/dev/", "usb://")):
+        if config.get("driver") in ("cups", "system") or address.startswith(("/dev/", "usb://")):
             local.append(name)
         elif address not in {a for _, a in network}:
             network.append((name, address))

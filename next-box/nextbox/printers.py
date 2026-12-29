@@ -16,7 +16,8 @@ from sqlalchemy import and_, delete, func, insert, select, update
 
 from . import db
 from .config import Settings
-from .printer import BROTHER_LABELS, BROTHER_MODELS, COLORS, DRIVERS, WIDE_MODELS, PrinterConfig, _host_port, legacy_config
+from .printer import (BROTHER_LABELS, BROTHER_MODELS, COLORS, DRIVERS, ORIENTATIONS, STYLES, WIDE_MODELS,
+                      PrinterConfig, _host_port, legacy_config)
 
 # Why a ticket is being printed. People map each reason to a label color in Settings.
 REASONS = {
@@ -106,9 +107,87 @@ def _clean(data: dict) -> dict:
     return {k: v for k, v in data.items() if k in allowed}
 
 
-def validate(data: dict, restricted: bool = False) -> PrinterConfig:
+SYSTEM_DPI = (150, 152, 180, 200, 203, 300, 360, 600)
+SYSTEM_RESTRICTED = "this household can add network printers (an IP address) only"
+
+
+def _validate_system(data: dict, name: str, restricted: bool, check_queue: bool) -> PrinterConfig:
+    """A system printer (a CUPS queue on this computer, SPEC §14): its queue's name, the media picked from what
+    the printer says it has, the picture style and which way up. `check_queue`: the queue (or its media) is new
+    here, so it must be one this computer has (sysprint.list_queues), and the media one its printer lists."""
+    from . import sysprint
+    from .printer import drawing_width, media_layout
+    if restricted:  # a queue lives on the Next Box computer itself: Home's
+        raise PrinterError(SYSTEM_RESTRICTED)
+    queue = str(data.get("queue") or data.get("address") or "").strip()
+    if not sysprint.valid_queue_name(queue):
+        raise PrinterError(sysprint.BAD_QUEUE)
+    media = str(data.get("media") or "").strip()
+    if media and not sysprint.MEDIA_NAME.fullmatch(media):
+        raise PrinterError("pick the media size from the list the printer gives")
+    try:
+        w_mm = float(data.get("media_w_mm") or 0)
+        h_mm = float(data.get("media_h_mm") or 0)
+        dpi = int(data.get("dpi") or 300)
+    except (TypeError, ValueError) as exc:
+        raise PrinterError("the media size and dpi must be numbers") from exc
+    roll = bool(data.get("media_roll"))
+    caps = None
+    if check_queue:
+        try:
+            queues = sysprint.list_queues()
+        except sysprint.SysPrintError as exc:
+            raise PrinterError(str(exc)) from None
+        if queue not in {q.name for q in queues}:
+            raise PrinterError(f"this computer has no printer named {queue}: add it once in Ubuntu Settings → "
+                               "Printers (`nextbox printers system` lists the names), then pick it here")
+        try:
+            caps = sysprint.capabilities(queue, refresh=True)
+        except sysprint.SysPrintError as exc:
+            raise PrinterError(str(exc)) from None
+        picked = caps.find(media or caps.default_media)
+        if picked is None:
+            raise PrinterError(f"{queue} doesn't list that media size: pick one of the sizes it gives")
+        media, w_mm, h_mm, roll = picked.name, picked.width_mm, picked.height_mm, picked.roll
+        if not data.get("dpi") and caps.default_resolution in SYSTEM_DPI:
+            dpi = caps.default_resolution
+    if not media:
+        raise PrinterError("pick the media size from the list the printer gives")
+    if not 10 <= w_mm <= 330 or not (roll or 10 <= h_mm <= 1200):
+        raise PrinterError("the media is 10 to 330 mm wide, and a sheet or label 10 to 1200 mm long")
+    if roll:
+        h_mm = 0.0
+    if dpi not in SYSTEM_DPI:
+        raise PrinterError(f"the resolution is one of {', '.join(map(str, SYSTEM_DPI))} dpi")
+    cfg = PrinterConfig(id=data.get("id") or secrets.token_hex(3), name=name, driver="system", address=queue,
+                        width_px=0, dpi=dpi, queue=queue, media=media, media_w_mm=round(w_mm, 2),
+                        media_h_mm=round(h_mm, 2), media_roll=roll)
+    style = str(data.get("style") or "").strip()
+    if not style:  # a printer with only black that takes labels is a thermal printer; one with ink keeps its grays
+        color = bool(caps and caps.color)
+        style = "color" if color else "thermal" if media_layout(cfg) != "paper" else "gray"
+    if style not in STYLES:
+        raise PrinterError(f"style is one of {', '.join(STYLES)}")
+    orientation = str(data.get("orientation") or "portrait")
+    if orientation not in ORIENTATIONS:
+        raise PrinterError("orientation is portrait or landscape")
+    if orientation == "landscape" and media_layout(cfg) == "roll":
+        raise PrinterError("a continuous roll prints along the roll: landscape is for sheets and one-size labels")
+    color = data.get("stock_color", "white")
+    if color not in COLORS:
+        raise PrinterError(f"label color must be one of {', '.join(COLORS)}")
+    if data.get("ink", "black") != "black":
+        raise PrinterError("black+red ink is only for Brother QL printers with a black+red roll")
+    cfg.style, cfg.orientation, cfg.stock_color = style, orientation, color
+    cfg.cut = bool(data.get("cut", True))
+    cfg.width_px = drawing_width(cfg)
+    return cfg
+
+
+def validate(data: dict, restricted: bool = False, check_queue: bool = False) -> PrinterConfig:
     """`restricted`: the household isn't Home and the person isn't staff, so only a network
-    printer on a printer port is allowed (see _check_reachable_by_others)."""
+    printer on a printer port is allowed (see _check_reachable_by_others). `check_queue`: a system printer
+    being added (or given another queue or media), so its queue must exist on this computer."""
     data = _clean(data)
     driver = data.get("driver")
     if driver not in DRIVERS:
@@ -116,6 +195,8 @@ def validate(data: dict, restricted: bool = False) -> PrinterConfig:
     name = str(data.get("name", "")).strip()
     if not name or len(name) > 40:
         raise PrinterError("give the printer a name (up to 40 characters)")
+    if driver == "system":
+        return _validate_system(data, name, restricted, check_queue)
     address = str(data.get("address", "")).strip()
     forms = {
         "network": r"[A-Za-z0-9.-]{1,100}(:\d{1,5})?",                              # 192.168.1.50[:9100]
@@ -230,7 +311,7 @@ class Printers:
         if self.settings.hosted:
             raise PrinterError(HOSTED_NO_PRINTERS)
         self.all(household)  # make sure a legacy .env printer is saved first
-        cfg = validate({**data, "id": None}, restricted=restricted)
+        cfg = validate({**data, "id": None}, restricted=restricted, check_queue=data.get("driver") == "system")
         self._insert(cfg, household)
         return cfg
 
@@ -240,7 +321,11 @@ class Printers:
         current = self.get(pid, household)
         if current is None:
             raise KeyError(pid)
-        cfg = validate({**asdict(current), **data, "id": pid}, restricted=restricted)
+        merged = {**asdict(current), **data, "id": pid}
+        if merged.get("driver") == "system" and "queue" not in data and "address" in data:
+            merged["queue"] = data["address"]  # the Advanced form types the queue's name as the address
+        changed = any(merged.get(k) != getattr(current, k) for k in ("driver", "queue", "media"))
+        cfg = validate(merged, restricted=restricted, check_queue=merged.get("driver") == "system" and changed)
         with self.db.begin() as conn:
             conn.execute(update(db.printers).where(and_(db.printers.c.id == pid,
                                                         db.printers.c.household_id == household)).values(config=asdict(cfg)))

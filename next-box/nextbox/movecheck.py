@@ -509,7 +509,7 @@ def printers_of(query, printer_ip: str) -> list[tuple[str, str]]:
         if not isinstance(config, dict):
             continue
         address = str(config.get("address") or "").strip()
-        if (not address or address == EXAMPLE_PRINTER or config.get("driver") == "cups"
+        if (not address or address == EXAMPLE_PRINTER or config.get("driver") in ("cups", "system")
                 or address.startswith(("/dev/", "usb://")) or address in {a for _, a in found}):
             continue
         name = re.sub(r"[^\w .-]", "", str(config.get("name") or "printer"))[:30] or "printer"

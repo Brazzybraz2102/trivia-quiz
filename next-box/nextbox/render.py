@@ -340,11 +340,42 @@ def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> list[st
     return lines
 
 
-def finalize(img: Image.Image, width: int = WIDTH, red: bool = False) -> Image.Image:
-    """Fit a drawn ticket to a printer's dot width. 1-bit, or black/red/white for two-color rolls."""
+def sharp_mono(img: Image.Image) -> Image.Image:
+    """1-bit for a thermal printer, tuned for sharpness: text and lines at a hard threshold (crisp edges, no
+    speckles), and only the parts that are pictures (wide areas of in-between grays: a photo, a shaded doodle)
+    sharpened a little and dithered (Floyd–Steinberg), so a face or a drawing still reads in black dots."""
+    from PIL import ImageFilter
+    gray = img.convert("L")
+    hard = gray.point(lambda p: 0 if p < 128 else 255, mode="1")
+    mid = gray.point(lambda p: 255 if 48 <= p <= 207 else 0)
+    # A pixel is in a picture when nearly half of the 11 × 11 dots around it are gray: the soft edge resizing
+    # leaves along a letter is a dot or two wide, so text (even a ticket's smallest) never counts.
+    picture = mid.filter(ImageFilter.BoxBlur(5)).point(lambda p: 255 if p >= 115 else 0)
+    if picture.getbbox() is None:
+        return hard
+    picture = picture.filter(ImageFilter.MaxFilter(5))
+    dots = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=70, threshold=2)).convert("1")
+    return Image.composite(dots, hard, picture)
+
+
+FINALIZE_STYLES = ("threshold", "thermal", "gray", "color")
+
+
+def finalize(img: Image.Image, width: int = WIDTH, red: bool = False, style: str = "threshold") -> Image.Image:
+    """Fit a drawn ticket to a printer's dot width. 1-bit, or black/red/white for two-color rolls.
+    `style` (a system printer's profile, printer.image_style): "threshold" is every label driver's plain 1-bit;
+    "thermal" is sharp_mono; "gray" keeps the grays and "color" the colors, for a printer with ink."""
+    if style not in FINALIZE_STYLES:
+        raise ValueError(f"style is one of {', '.join(FINALIZE_STYLES)}")
     if img.width != width:
         img = img.resize((width, max(1, round(img.height * width / img.width))), Image.LANCZOS)
     rgb = img.convert("RGB")
+    if style == "thermal" and not red:
+        return sharp_mono(rgb)
+    if style == "gray":
+        return rgb.convert("L")
+    if style == "color":
+        return rgb
     if not red:
         return rgb.convert("L").point(lambda p: 0 if p < 128 else 255, mode="1")
     out = Image.new("RGB", rgb.size, "white")

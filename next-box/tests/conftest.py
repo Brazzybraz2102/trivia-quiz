@@ -298,6 +298,48 @@ def no_real_printer(monkeypatch):
     monkeypatch.setattr(printer, "_send_raster", boom)
 
 
+PRINT_COMMANDS = ("lp", "lpr", "lpstat", "lpoptions", "lpadmin", "lpinfo", "ipptool", "driverless", "cupsaccept",
+                  "cupsenable")
+
+
+@pytest.fixture(autouse=True)
+def no_real_print_commands(monkeypatch):
+    """Fails the test if anything starts a real lp, lpstat, lpoptions, lpadmin, ipptool or driverless (any
+    subprocess: run, check_output, Popen). A stand-in script a test writes in its own temp folder may run (the
+    cups driver's `lp` test). On Mike's PC the real ones would ask (or print on) his real printers."""
+    import shlex
+    import subprocess as sp
+    real = sp.Popen
+    temp = os.path.realpath(tempfile.gettempdir())
+
+    class GuardedPopen(real):
+        def __init__(self, args, *a, **k):
+            try:
+                first = (shlex.split(args) if isinstance(args, str) else [os.fspath(args[0])])[0]
+            except (ValueError, IndexError, TypeError):
+                first = ""
+            if os.path.basename(first) in PRINT_COMMANDS:
+                path = first if "/" in first else shutil.which(first, path=(k.get("env") or os.environ).get("PATH"))
+                if not path or not os.path.realpath(path).startswith(temp + os.sep):
+                    raise AssertionError(f"tests must never run the real {os.path.basename(first)}")
+            super().__init__(args, *a, **k)
+    monkeypatch.setattr(sp, "Popen", GuardedPopen)
+
+
+@pytest.fixture(autouse=True)
+def no_real_cups(monkeypatch):
+    """The system printer kind asks CUPS (nextbox/sysprint.py). Tests see a computer without CUPS, so doctor and
+    the rest answer the same on every PC, unless a test gives sysprint its own stand-in answers."""
+    from nextbox import sysprint
+
+    def no_cups(argv, timeout, data=None):
+        raise sysprint.NoCups(sysprint.NO_CUPS)
+    monkeypatch.setattr(sysprint, "_run", no_cups)
+    sysprint.forget_capabilities()
+    yield
+    sysprint.forget_capabilities()
+
+
 @pytest.fixture(autouse=True)
 def no_real_networks(monkeypatch):
     """Doctor's printer hint depends on this PC's own networks (`ip -4 -o addr`). Tests see none, so they

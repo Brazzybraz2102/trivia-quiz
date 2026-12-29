@@ -643,6 +643,59 @@ def _snap_compare(settings, local_settings, data: bytes, media: str, marks: list
 WHEN_MOVED_AWAY = {"move", "doctor", "db", "status", "printed"}
 
 
+def _system_printers(caps_queue: str | None, as_json: bool = False) -> int:
+    """`nextbox printers system [--caps QUEUE]`: the CUPS queues on this computer with their sizes, and printers
+    CUPS can see with no queue yet (with the one command that adds one, for the person to run). Read only."""
+    from . import sysprint
+    try:
+        if caps_queue:
+            caps = sysprint.capabilities(caps_queue)
+            if as_json:
+                print(json.dumps(caps.public(), indent=2))
+                return 0
+            print(f"{caps.queue}")
+            print(f"  color: {'yes' if caps.color else 'no (black/gray only)'}"
+                  + (f"  ({', '.join(caps.color_models)})" if caps.color_models else ""))
+            if caps.resolutions:
+                print(f"  resolution: {', '.join(f'{r} dpi' for r in caps.resolutions)}"
+                      + (f" (default {caps.default_resolution} dpi)" if caps.default_resolution else ""))
+            print(f"  any size (custom / roll lengths): {'yes' if caps.custom else 'no'}")
+            print("  media:")
+            for m in caps.media:
+                print(f"    {'*' if m.default else ' '} {m.name:<28} {m.label}")
+            for name in caps.other_media:
+                print(f"      {name:<28} (size not given)")
+            if caps.media_types:
+                print(f"  media types: {', '.join(caps.media_types)}")
+            return 0
+        queues = sysprint.list_queues()
+        found = sysprint.addable(queues)
+    except sysprint.SysPrintError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps({"queues": [q.public() for q in queues], "can_be_added": [a.public() for a in found]},
+                         indent=2))
+        return 0
+    if not queues:
+        print("No printers are set up on this computer yet.")
+    for q in queues:
+        state = "taking jobs" if q.accepting and q.enabled else "NOT taking jobs"
+        print(f"{q.name}{' (default)' if q.default else ''}: {q.kind}, {state}")
+        try:
+            sizes = [m.label for m in sysprint.capabilities(q.name).media]
+        except sysprint.SysPrintError:
+            sizes = []
+        if sizes:
+            print(f"  sizes: {'; '.join(sizes[:8])}{' …' if len(sizes) > 8 else ''}")
+    if found:
+        print("\nCan be added (it's on the network; add it once in Ubuntu Settings → Printers, or run):")
+        for a in found:
+            print(f"  {a.model}\n    {a.command}")
+    print("\nThen pick it in Next Box under Admin → Printers. Nothing was printed or changed.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="nextbox", description="Your to-do list on label printers and paper")
     ap.add_argument("--version", action="version", version=f"Next Box {app_version()}")
@@ -699,6 +752,10 @@ def main(argv: list[str] | None = None) -> int:
     hr.add_argument("--model", required=True, help="the label printer's model, e.g. QL-1110NWB (or brother_ql)")
     hr.add_argument("--token-file", help="a file holding the helper token (or set NEXTBOX_HELPER_TOKEN)")
     hr.add_argument("--once", action="store_true", help="check for labels once, then stop")
+    pp = sub.add_parser("printers", help="the printers set up on this computer (read only: nothing prints)")
+    pps = pp.add_subparsers(dest="printers_cmd", required=True)
+    psy = pps.add_parser("system", help="this computer's printers (CUPS), and the ones it can see that can be added")
+    psy.add_argument("--caps", metavar="QUEUE", help="what one of them says it can do: sizes, color, resolution")
     dr = sub.add_parser("doctor", help="check the setup step by step and say what to fix")
     dr.add_argument("--json", action="store_true", dest="doctor_json",
                     help="the same checks as one JSON object (for the top-bar status icon)")
@@ -814,6 +871,8 @@ def main(argv: list[str] | None = None) -> int:
                               once=args.once)
         return helper.test_label(settings, args.address, args.model, yes_print_it=args.yes_print_it,
                                  dry_run=bool(args.dry_run))
+    if args.cmd == "printers":  # read only, no database: it asks CUPS, never prints or adds a printer
+        return _system_printers(args.caps, as_json=bool(args.json))
     if args.cmd == "doctor":
         # Before anything opens the database: a database that's down is then one of its answers (with its
         # fix), not a traceback, and the status icon (--json) still gets one JSON object.

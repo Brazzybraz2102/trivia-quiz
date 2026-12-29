@@ -268,9 +268,12 @@ def _finish(ctx: Context, *, reason: str, kind: str, title: str, draw: Callable[
     red = cfg.ink == "black_red"
     with reading_font(bool(ctx.prefs.get("reading_mode"))):  # Easy-to-read text: the same font on the label
         drawn = draw(red)
-    parts = [finalize(i, cfg.width_px, red=red) for i in (drawn if isinstance(drawn, list) else [drawn])]
+    style = printer.image_style(cfg)  # "threshold" for every label driver; a system printer's own profile
+    parts = [finalize(i, cfg.width_px, red=red, style=style) for i in (drawn if isinstance(drawn, list) else [drawn])]
     for part in parts:  # a ticket split over die-cut labels prints its #code on every label
         printer.with_code(part, label_id)
+        if isinstance(drawn, list):  # stickers: a system printer with paper lays them out on shared sheets
+            part.info[printer.STICKER_INFO] = True
     shown = [page for p in parts for page in printer.label_pages(p, cfg)]  # die-cut rolls: the real labels
     img = shown[0] if len(shown) == 1 else stack_with_cuts([p.convert("RGB") for p in shown])
     record = {
@@ -305,9 +308,13 @@ def _finish(ctx: Context, *, reason: str, kind: str, title: str, draw: Callable[
         return {"status": "queued", **record}
     sent_parts = 0
     try:
-        for part in parts:
-            if printer.print_image(part, ctx.settings, dry_run=dry, cfg=cfg):
-                sent_parts += 1
+        if printer.one_job(cfg):  # a system printer with paper: every part on shared sheets, one job
+            if printer.print_image(parts, ctx.settings, dry_run=dry, cfg=cfg):
+                sent_parts = len(parts)
+        else:
+            for part in parts:
+                if printer.print_image(part, ctx.settings, dry_run=dry, cfg=cfg):
+                    sent_parts += 1
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:  # off, unplugged, out of reach
         failed = {**record, "dry_run": sent_parts == 0, "failed": True, "sent_parts": sent_parts,
                   "error": type(exc).__name__,  # the kind of problem only: messages can hold addresses
@@ -713,10 +720,10 @@ NoteDraw = Callable[[int, int | None], Image.Image]  # (dots wide, die-cut label
 
 def _note_image(ctx: Context, cfg: PrinterConfig, draw: NoteDraw) -> Image.Image:
     """The note drawn at this printer's own width (a die-cut label's size, its picture shrunk to fit), 1-bit."""
-    spec = printer.die_cut_spec(cfg)
-    width, height = spec.dots_printable if spec is not None else (cfg.width_px, None)
+    size = printer.label_size(cfg)  # a Brother die-cut label, or a system printer's one-size label
+    width, height = size[:2] if size is not None else (cfg.width_px, None)
     with reading_font(bool(ctx.prefs.get("reading_mode"))):  # Easy-to-read text: the same font on the label
-        return finalize(draw(width, height), width)
+        return finalize(draw(width, height), width, style=printer.image_style(cfg))
 
 
 def friend_note_preview(ctx: Context, draw: NoteDraw) -> Image.Image:

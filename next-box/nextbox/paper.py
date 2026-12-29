@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import time
+import zlib
 from datetime import date
 
 from PIL import Image, ImageDraw
@@ -33,15 +34,30 @@ def _dashed_box(d: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, y1: int) -> N
         d.line((x1, y, x1, min(y + 12, y1)), fill=150, width=2)
 
 
-def _new_page(paper: str) -> Image.Image:
-    return Image.new("L", PAGES[paper], 255)
+def _page_px(paper: str | tuple[int, int]) -> tuple[int, int]:
+    """A page's size in pixels at 300 dpi: one of PAGES by name, or a system printer's own sheet (sheet_size)."""
+    return tuple(paper) if isinstance(paper, tuple) else PAGES[paper]
+
+
+def sheet_size(width_mm: float, height_mm: float) -> str | tuple[int, int]:
+    """A system printer's sheet as Print on paper's layout takes it: Letter, A4, A5 or half letter by name when
+    it's one of them (within a millimetre), else its own size in pixels at 300 dpi."""
+    for name, (w_pt, h_pt) in POINTS.items():
+        if abs(w_pt * 25.4 / 72 - width_mm) <= 1 and abs(h_pt * 25.4 / 72 - height_mm) <= 1:
+            return name
+    return round(width_mm * DPI / 25.4), round(height_mm * DPI / 25.4)
+
+
+def _new_page(paper: str | tuple[int, int]) -> Image.Image:
+    return Image.new("L", _page_px(paper), 255)
 
 
 def sticker_sheets(stickers: list[Image.Image], paper: str = "letter") -> list[Image.Image]:
     """Real-size stickers in rows, cut lines around each, as many pages as needed. Every box in a
     row is the row's height, so the cut lines line up."""
-    pw, ph = PAGES[paper]
-    margin, gap = STICKER_MARGIN.get(paper, MARGIN), STICKER_GAP.get(paper, GAP)
+    pw, ph = _page_px(paper)
+    margin = STICKER_MARGIN.get(paper, MARGIN) if isinstance(paper, str) else min(MARGIN, pw // 12)
+    gap = STICKER_GAP.get(paper, GAP) if isinstance(paper, str) else GAP
     pages, page, x, y, row = [], _new_page(paper), margin, margin, []
 
     def close_row():
@@ -109,9 +125,9 @@ def _break_at(img: Image.Image, top: int, usable: int) -> int:
     return end
 
 
-def single_pages(img: Image.Image, paper: str = "letter", code: str = "") -> list[Image.Image]:
+def single_pages(img: Image.Image, paper: str | tuple[int, int] = "letter", code: str = "") -> list[Image.Image]:
     """A list, strips or card: 3.5 inches wide, continued on more pages if it's long."""
-    pw, ph = PAGES[paper]
+    pw, ph = _page_px(paper)
     img = img.convert("L")
     img = img.resize((SINGLE_WIDTH, round(img.height * SINGLE_WIDTH / img.width)), Image.LANCZOS)
     usable = ph - 2 * MARGIN
@@ -437,3 +453,45 @@ def journal_pdf_chunks(days: list[dict], paper: str, photo, title: str = "Next B
             yield out.take()
     pdf.finish()
     yield out.take()
+
+
+# --- exact-size PDFs (a system printer's job, and a label-size PDF for a phone's own print dialog) -------
+class ExactPdf(JpegPdf):
+    """Pages of exactly the size given, each with one picture placed at its real resolution from the top left,
+    kept lossless (Flate; a 1-bit picture stays 1-bit), so a thermal printer's dots come out as they were made."""
+
+    def add_exact(self, page: Image.Image, size_pt: tuple[float, float], dpi: int) -> None:
+        if page.mode == "1":
+            space, bits, data = "/DeviceGray", 1, page.tobytes()  # rows padded to whole bytes, 1 = white: as PDF
+        elif page.mode == "L":
+            space, bits, data = "/DeviceGray", 8, page.tobytes()
+        else:
+            page = page.convert("RGB")
+            space, bits, data = "/DeviceRGB", 8, page.tobytes()
+        stream = zlib.compress(data, 9)
+        img, content, node = self.next_id, self.next_id + 1, self.next_id + 2
+        self.next_id += 3
+        w, h = size_pt
+        iw, ih = page.width * 72 / dpi, page.height * 72 / dpi  # its real size: never stretched to the page
+        self._object(img, (f"<< /Type /XObject /Subtype /Image /Width {page.width} /Height {page.height} "
+                           f"/ColorSpace {space} /BitsPerComponent {bits} /Filter /FlateDecode "
+                           f"/Length {len(stream)} >>").encode(), stream)
+        draw = f"q {iw:.4f} 0 0 {ih:.4f} 0 {h - ih:.4f} cm /P Do Q".encode()
+        self._object(content, f"<< /Length {len(draw)} >>".encode(), draw)
+        self._object(node, (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4f} {h:.4f}] "
+                            f"/Resources << /XObject << /P {img} 0 R >> >> /Contents {content} 0 R >>").encode())
+        self.kids.append(node)
+
+
+def mm_to_pt(mm: float) -> float:
+    return mm * 72 / 25.4
+
+
+def exact_pdf(pages: list[tuple[Image.Image, tuple[float, float]]], dpi: int, title: str = "Next Box") -> bytes:
+    """[(picture, (page width mm, page height mm))] → one PDF, each page exactly that size."""
+    buf = _Pending()
+    pdf = ExactPdf(buf, title)
+    for page, (w_mm, h_mm) in pages:
+        pdf.add_exact(page, (mm_to_pt(w_mm), mm_to_pt(h_mm)), dpi)
+    pdf.finish()
+    return buf.take()

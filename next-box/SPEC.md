@@ -201,7 +201,8 @@ Settings form.
 | `escpos` | GS v 0 raster, network or `/dev/usb/lp*` |
 | `zpl` | ^GF graphic field over port 9100 |
 | `tspl` | BITMAP, network or device |
-| `cups` | `lp -d <queue> -o fit-to-page`: Dymo, Rollo, any printer with a driver |
+| `cups` | `lp -d <queue> -o fit-to-page`: Dymo, Rollo, any printer with a driver (a PNG, scaled by CUPS) |
+| `system` | a CUPS queue on this computer, sent one PDF at exactly its media's size (see **System printers**) |
 
 **How a ticket is printed:**
 - Tickets are drawn at 696 px, then `finalize()` fits them to each printer's dot width.
@@ -229,12 +230,62 @@ Settings form.
 - Only the Brother path is hardware-tested. The others are tested at the byte level, plus a real
   TCP send and a stand-in `lp`.
 
+**System printers** (driver `system`, `nextbox/sysprint.py`) are the universal way: a printer that is a CUPS queue on
+the Next Box computer. CUPS speaks IPP Everywhere and AirPrint to network printers (a Brother QL-1110NWB on the home
+network usually appears in Ubuntu's Settings → Printers by itself), runs vendor drivers for the rest, and converts the
+PDF for the printer. The other drivers stay as they are, as the advanced path.
+- **What's there:** `sysprint.list_queues()` reads `lpstat -e` and `lpstat -p -v -a` (plain argv, never a shell,
+  `LC_ALL=C`, time limits): each queue's name, how CUPS reaches it (`ipp`, `ipps`, `dnssd`, `usb` or `other`; the
+  device address without any `user:password`, query or fragment), whether it's taking jobs, and the default.
+  `sysprint.addable()` lists printers CUPS can see with no queue yet (`driverless`, else `lpinfo --include-schemes
+  dnssd -v`) with the one command that adds one (`lpadmin -p NAME -E -v URI -m everywhere`). Next Box never runs
+  it: adding a queue is a one-time step the person does (Settings → Printers, the CUPS web page, or the command).
+- **What it can do:** `sysprint.capabilities(queue)` parses `lpoptions -p QUEUE -l` into `Capabilities`: media (each
+  size in mm, roll or sheet, the default), whether it takes any size (`Custom.WIDTHxHEIGHT`, an IPP roll's
+  `roll_max_…`), color or gray only (and the `ColorModel` choice for gray), resolutions and media types. Size names
+  read: PWG (`na_letter_8.5x11in`, `iso_a4_210x297mm`, `oe_62x100mm`, `roll_max_62x1000mm`), CUPS/PPD (`Letter`,
+  `A4`, `62x100mm`, `62x29` in mm, `4x6` in inches, `w175h288` in points, `Custom.62x100mm`). Cached per queue for
+  the life of the process only.
+- **The profile** (in the printer's `config`, DATABASE.md): `queue` (`address` holds the same name), `media` (the CUPS
+  name), `media_w_mm`, `media_h_mm` (0 = a continuous roll), `media_roll`, `style` (`thermal`: black dots; `gray`;
+  `color`) and `orientation` (`portrait`, or `landscape` along a sheet's or label's long side; never on a roll).
+  `printers.validate` takes a queue name of letters, digits, `_ . -` (no leading `-` or `.`, at most 127) and, when
+  it's added or its queue or media changes, only a queue `list_queues()` has and a media its printer lists; the sizes
+  and the default resolution come from CUPS, never typed. The style defaults to color for a color printer, thermal
+  for labels on a black-only one, gray for paper. Only Home (or staff): it lives on the Next Box computer itself.
+  The dots a ticket is drawn at (`width_px`) are worked out from the media: its width at the printer's resolution
+  (300 dpi by default), or 696 for paper.
+- **The exact-size PDF** (`printer.exact_pdf`, written by `paper.exact_pdf`): every page exactly the media's size,
+  the picture placed at the printer's real resolution from the top left, nothing scaled, no margin on labels, kept
+  lossless (Flate; 1-bit stays 1-bit). A continuous roll: the media's width by the ticket's own length (62 mm × the
+  label). One-size labels (62 × 100 die-cut, 4 × 6 in): `printer.label_pages` fits and splits the ticket exactly as
+  for a Brother die-cut roll, one label a page. Paper (a sheet at least 120 mm wide: Letter, A4, A5): Print on
+  paper's own layout (`paper.single_pages`, stickers together on `paper.sticker_sheets`, one job), on the sheet's
+  real size. `render.finalize(style=…)`: thermal is `render.sharp_mono` (text and lines at a hard threshold, only
+  wide gray areas such as a photo sharpened a little and dithered), gray keeps the grays, color the colors. Every
+  other driver keeps its plain 1-bit threshold.
+- **Two ways it reaches paper:** (1) Next Box → `printer._send_raster` → `sysprint.print_pdf(queue, pdf, media)`:
+  `lp -d QUEUE -n 1 -o media=… -o print-scaling=none -o fit-to-page=false` (plus `print-color-mode=monochrome` and
+  the gray `ColorModel` unless the style is color), the PDF on stdin, a time limit, the job id back or a plain-words
+  error. Off a roll that takes any length, the media is that label's own size (`Custom.62x87.3mm`). `print_pdf` is
+  only called from `_send_raster` (a test checks), only after the person's confirmed print, never retried.
+  (2) The person's own device: `GET /printed/{id}/pdf?fit=label` (§21), for a phone's print dialog (AirPrint,
+  Mopria) straight to the label printer. Hosted has only this one.
+- **Doctor** (home only) says whether CUPS is running and how many printers it has, and flags a system printer whose
+  queue is gone (add it again in Settings → Printers) or isn't taking jobs (`sudo cupsenable Q && sudo cupsaccept Q`).
+  No CUPS at all: a problem (`sudo apt install cups`) only when a system printer needs it, else no line.
+- **CLI**, read only: `nextbox printers system` (queues, their sizes, and what can be added), `nextbox printers system
+  --caps QUEUE` (the parsed capabilities; `--json` for both). A test print stays the confirmed Admin → Printers path.
+- Tests never run `lp`, `lpstat`, `lpoptions`, `lpadmin`, `lpinfo`, `ipptool` or `driverless`: conftest's
+  `no_real_print_commands` fails any test that starts one (a stand-in script in the test's temp folder may run), and
+  `no_real_cups` makes every test's computer one without CUPS unless it gives sysprint stand-in answers.
+
 **Printer list:** the `printers` table, managed by admins. Each printer has a name, driver, address,
 width and dpi, plus the **label color loaded** and ink. Addresses must be one of:
 - host[:port]
 - `/dev/usb/lp*`, `/dev/lp*`, `ttyUSB`, `ttyACM` or `rfcomm`
 - `usb://0xVVVV:0xPPPP`, for Brother only
-- a CUPS queue name
+- a CUPS queue name (`cups`, and `system`, whose queue must exist when it's added)
 
 Anything else is refused. On the first run after upgrading, `PRINTER_IP` becomes the first printer,
 unless it's still the .env.example address (`printers.EXAMPLE_PRINTER_IP`, 192.168.1.50), which is never
@@ -842,6 +893,13 @@ lines, as many pages as needed; any other ticket 3.5 in wide, split across pages
 at a blank line between lines of text (`paper._break_at`). Sticker
 images are kept per ticket in `tickets.parts` (a small zip of PNGs). Next Box never sends the PDF to
 a printer; the person prints it from their device.
+
+**At the label's own size:** `GET /printed/{id}/pdf?fit=label` (same rule) is the ticket as a PDF exactly a label's
+size (`printer.exact_pdf`, as a system printer gets it, §14), for printing from a phone's own print dialog (AirPrint,
+Mopria) to a label printer: `width_mm` (default: the media of the printer it was made for, else 62) by the ticket's
+own length, or by `height_mm` for one-size labels (`&width_mm=62&height_mm=100`: one page per label, split like a
+die-cut roll). 10–330 mm wide, 0 or 10–1200 mm long; any other `fit` is 400. Logged as `print_paper` with paper
+`label`. It works hosted too: nothing prints at the host.
 
 **Save label image**, next to every Print on paper (results, Printed, Journal): `GET /printed/{id}/png?download=1`,
 the same owner-or-superadmin rule and no-store headers, sent as `attachment; filename="next-box-<id>.png"` (without
@@ -1525,7 +1583,8 @@ journal, friends and database (PostgreSQL through `DATABASE_URL`, copied from th
   endpoint (`/print/*`, stickers, strips, focus, friends' notes, a printer test) is a dry run drawn at the usual size
   whose note is `jobs.PRINT_AWAY_HOSTED`: "This Next Box runs online, so labels can't go straight to a printer. Tap
   Print on paper, or Save label image and open it in your label printer's app (like Brother iPrint&Label)." The same
-  Print on paper (PDF) and Save label image (PNG) paths households without a printer already use do the printing.
+  Print on paper (PDF), its label-size PDF (`?fit=label`, §21) and Save label image (PNG) paths households without a
+  printer already use do the printing. A system printer (§14) can't be added there, and doctor never asks CUPS.
   `POST /print/today {"source":"auto"}` answers 403 `jobs.AUTO_PRINT_HOSTED`, and `jobs.print_today` never claims the
   day's auto print when hosted.
 - **No home network.** `POST /admin/printers/discover` and `GET /admin/printers/media` answer 403

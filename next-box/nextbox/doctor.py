@@ -456,6 +456,16 @@ def _checks(settings: Settings, accounts: Accounts | None, say) -> bool:
     return True
 
 
+def system_print_checks(system_printers: list, say) -> None:
+    """One line about the system print service (CUPS: is it running, how many printers it has), and a problem
+    line, with its fix, for each system printer whose queue is gone or isn't taking jobs. Only asks CUPS
+    (lpstat): nothing is printed. A hosted Next Box never gets here."""
+    from . import sysprint
+    level = {"ok": OK, "bad": BAD, "note": NOTE}
+    for kind, line, fix in sysprint.check(system_printers):
+        say(level[kind], line, fix)
+
+
 def _printer_checks(settings: Settings, say) -> None:
     """Preview-only, the example address, and each printer address knocked on once (nothing is printed)."""
     printers = Printers(settings.data_dir, settings).all()
@@ -473,8 +483,11 @@ def _printer_checks(settings: Settings, say) -> None:
             "delete that line, or put your printer's IP there")
     elif not printers:
         say(NOTE, "no printer added yet: add one in the web app under Admin → Printers")
+    system_print_checks([p for p in printers if p.driver == "system"], say)
     same: dict[str, list] = {}  # one check per address (the .env printer and an added one are often the same)
     for p in printers:
+        if p.driver == "system":  # a queue on this computer: the system print service lines above cover it
+            continue
         same.setdefault(p.address, []).append(p)
     for address, group in same.items():
         names = " / ".join(dict.fromkeys(p.name for p in group))
