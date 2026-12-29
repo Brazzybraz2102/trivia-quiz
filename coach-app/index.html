@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Touchline coaching app</title>
+<meta name="claude:search" content="A clickable women's soccer coaching app for running a team. A coach manages roster, schedule, attendance, lineup, practice plans, equipment, recruiting, scouting, aid and travel, switches between four pricing levels, and leaves feedback on each screen. White pages with aubergine panels, yellow training-bib accents and a green tactics board. Also known as team management software or a recruiting CRM.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<a class="skip" href="#main" onclick="document.getElementById('main').focus();return false">Skip to content</a>
+<header id="top">
+  <a class="brand" href="#home">Touchline</a>
+  <label for="level">View as</label><select id="level"></select>
+  <button type="button" class="bib" data-act="note" aria-label="Give feedback"><span class="give">Give&nbsp;</span><span>feedback</span></button>
+</header>
+<nav id="nav" aria-label="Sections"></nav>
+<main id="main" tabindex="-1"></main>
+<dialog id="dlg" aria-labelledby="dlg-t"></dialog>
+<div id="toast" role="status" hidden></div>
+<script>
+new MutationObserver(() => { for (const c of document.querySelectorAll('.stack td:not([data-l])')) c.dataset.l = c.closest('table').rows[0].cells[c.cellIndex]?.textContent || ''; }).observe(document, { childList: true, subtree: true });
+</script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

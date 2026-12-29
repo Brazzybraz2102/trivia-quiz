@@ -1,0 +1,19 @@
+# Touchline (working name)
+
+A coaching app priced for four levels: Local, Club / High school, College and Division I. This first version is a
+clickable women's soccer app for a head coach to review. It runs in the browser with invented sample data.
+
+```bash
+npm start              # then open http://localhost:8123
+npm test               # rules and storage
+npm run test:browser   # every screen at every level; needs Playwright
+```
+
+- `js/logic.js`: levels, modules, prices and every rule. Start here to change what a level includes.
+- `js/seed.js`: the sample program. `js/store.js`: saving in the browser.
+- `js/views-*.js`: the screens. `js/ui.js`: dialogs and shared pieces. `js/app.js`: actions and navigation.
+
+Not built yet: logins, shared data, payments, messaging, video. Don't enter real student data. The contact log is a
+record, not a compliance ruling. Prices are untested.
+
+This folder shares no code with the GPL trivia game around it. Move it to its own repository before selling it.
