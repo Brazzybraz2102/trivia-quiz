@@ -1,19 +1,19 @@
 import * as L from './logic.js';
-import { load, save } from './store.js';
-import { seed } from './seed.js';
+import { load, save, start } from './store.js';
+import { PROGRAM } from './program.js';
 import { openForm, closeDialog, toast } from './ui.js';
 import * as team from './views-team.js';
 import * as college from './views-college.js';
 import * as admin from './views-admin.js';
 const { html, TODAY, uid } = L;
 
-const VIEWS = { ...team, ...college, feedback: admin.feedback, plans: admin.plans };
-const EXTRA = [{ id: 'feedback', name: 'Feedback' }, { id: 'plans', name: 'Plans' }];
+const VIEWS = { ...team, ...college, profile: admin.profile, feedback: admin.feedback, plans: admin.plans };
+const EXTRA = [{ id: 'profile', name: 'Profile' }, { id: 'feedback', name: 'Feedback' }, { id: 'plans', name: 'Plans' }];
 const $ = id => document.getElementById(id);
 let s = load();
 let route = 'home';
 let warned = false;
-const ui = { pos: 'All', past: '', type: 'All', gear: 'All', rpos: 'All', ctype: 'All', fb: 'All', q: '' };
+const ui = { pos: 'All', type: 'All', gear: 'All', rpos: 'All', ctype: 'All', fb: 'All', q: '' };
 
 const screenName = () => [...L.MODULES, ...EXTRA].find(m => m.id === route).name;
 
@@ -22,7 +22,10 @@ function render() {
   const link = m => html`<a href="#${m.id}" ${m.id === route ? html`aria-current="page"` : ''}>${m.name}${m.id === 'feedback' && s.feedback.length ? ` (${s.feedback.length})` : ''}</a>`;
   $('nav').innerHTML = String(html`${mods.map(link)}<hr>${EXTRA.map(link)}`);
   $('level').value = s.level;
-  $('main').innerHTML = String(VIEWS[route](s, ui));
+  const note = L.active?.notes?.[route];
+  const box = note ? html`<p class="notice">${note}</p>` : '', view = VIEWS[route](s, ui);
+  $('main').innerHTML = String(route === 'home' ? html`${view}${box}` : html`${box}${view}`);
+  $('who').textContent = s.profile.name;
   document.title = `${screenName()} - Touchline`;
 }
 function persist() {
@@ -73,8 +76,8 @@ const ACT = {
   shape: id => commit(() => L.setShape(s, id)),
 
   player: id => edit('players', id, { noun: 'player', blank: { status: 'Available', year: 'Fr', pos: 'MID', foot: 'Right', aid: 0, back: '', note: '' }, remove: x => L.removePlayer(s, x),
-    fields: [F('name', 'Name', 'text', { req: true, wide: true }), F('num', 'Shirt number', 'number', { req: true, min: 0, max: 99, step: 1 }), sel('pos', 'Position', L.POS), sel('year', 'Class', L.YEARS), sel('foot', 'Preferred foot', ['Right', 'Left', 'Both']), sel('status', 'Availability', ['Available', 'Limited', 'Out']), F('back', 'Expected back', 'date'), F('note', 'Coaching notes', 'area', { hint: 'Leave out medical details.' })],
-    check: (v, cur) => { const o = s.players.find(p => p.num === v.num && p !== cur); return o ? `${o.name} already wears ${v.num}.` : ''; } }),
+    fields: [F('name', 'Name', 'text', { req: true, wide: true }), F('num', 'Shirt number', 'text', { req: true }), sel('pos', 'Position', L.POS), sel('also', 'Also plays', [['', 'Nowhere else'], ...L.POS]), sel('year', 'Class', L.YEARS), sel('foot', 'Preferred foot', ['Right', 'Left', 'Both']), sel('status', 'Availability', ['Available', 'Limited', 'Out']), F('back', 'Expected back', 'date'), F('town', 'Hometown'), F('note', 'Coaching notes', 'area', { hint: 'Leave out medical details.' })],
+    check: (v, cur) => { if (!/^\d{1,2}$/.test(v.num)) return 'Use a shirt number from 0 to 99.'; const o = s.players.find(p => String(p.num) === v.num && p !== cur); return o ? `${o.name} already wears ${v.num}.` : ''; } }),
 
   event: id => edit('events', id, { noun: 'event', blank: { type: 'Practice', date: TODAY, start: '16:30', end: '18:00', result: '' },
     fields: [F('title', 'Title', 'text', { req: true, wide: true }), sel('type', 'Type', ['Match', 'Practice', 'Lift', 'Meeting']), F('date', 'Date', 'date', { req: true }), F('start', 'Starts', 'time', { req: true }), F('end', 'Ends', 'time'), F('place', 'Place'), F('result', 'Result', 'text', { hint: 'For a finished match, such as W 2\u20131.' })],
@@ -135,6 +138,11 @@ const ACT = {
       save: v => commit(() => { t.party = ps.filter(p => v[p.id]).map(p => p.id); }, 'Travel party saved') });
   },
 
+  profile: () => openForm({ title: 'Edit profile', value: { ...s.profile, team: s.team },
+    fields: [F('name', 'Coach', 'text', { req: true }), F('title', 'Title'), F('team', 'Program', 'text', { req: true, wide: true }), F('conference', 'Conference'), F('field', 'Home field'), F('style', 'How we want to play', 'area', { hint: 'Shown on your profile. Later it can guide practice and game plans.' })],
+    save: ({ team: t, ...v }) => commit(() => { s.team = t; Object.assign(s.profile, v); }, 'Profile saved') }),
+  program: id => { try { localStorage.setItem('touchline.program', id); location.reload(); } catch { toast('This browser is blocking storage, so the program can\u2019t be switched.'); } },
+
   note: () => {
     const KEY = 'touchline.draft', get = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } }, set = v => { try { localStorage.setItem(KEY, v); } catch { /* draft is a convenience */ } };
     const screen = route === 'feedback' ? 'General' : screenName();
@@ -146,7 +154,7 @@ const ACT = {
   },
   'del-note': id => commitUndo(() => { s.feedback = s.feedback.filter(f => f.id !== id); }, 'Note deleted'),
   copy: async () => { const box = $('copybox'); try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into an email or message.'); } catch { box.focus(); box.select(); toast('Press copy on your keyboard: the notes are selected.'); } },
-  reset: () => commitUndo(() => { const keep = s; s = seed(); s.level = keep.level; s.feedback = keep.feedback; }, 'Sample restored. Your feedback was kept.'),
+  reset: () => commitUndo(() => { const keep = s; s = start(); s.level = keep.level; s.feedback = keep.feedback; }, 'Sample restored. Your feedback was kept.'),
 };
 function swap(i, d) { commit(() => { const b = curPlan().blocks; if (b[i + d]) [b[i], b[i + d]] = [b[i + d], b[i]]; }); }
 function setLevel(id) {
@@ -181,6 +189,8 @@ document.addEventListener('drop', e => {
   e.preventDefault(); dragged = null;
   if (r.stage !== st) commitUndo(() => { r.stage = st; }, `${r.name} moved to ${st}`);
 });
+for (const mode of ['light', 'dark']) for (const [k, v] of Object.entries(L.active?.theme?.[mode] || {})) document.documentElement.style.setProperty(`--${k}-${mode}`, v);
+if (L.active?.theme) document.documentElement.classList.add('themed');
 $('level').innerHTML = String(html`${L.LEVELS.map(l => html`<option value="${l.id}">${l.name}</option>`)}`);
 $('level').onchange = e => setLevel(e.target.value);
 addEventListener('hashchange', go);

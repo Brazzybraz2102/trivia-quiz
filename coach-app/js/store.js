@@ -1,15 +1,17 @@
 import { seed } from './seed.js';
+import { active, startState } from './logic.js';
 
-export const KEY = 'touchline.v1';
+export const KEY = active ? `touchline.${active.id}.v1` : 'touchline.v1';
+export const start = () => startState(seed(), active);
 const LISTS = ['players', 'events', 'plans', 'gear', 'recruits', 'opps', 'staff', 'trips', 'feedback'];
 const box = () => { try { return globalThis.localStorage; } catch { return null; } };
 
 export function load(store = box()) {
   try {
     const s = JSON.parse(store.getItem(KEY));
-    if (s?.v === 1 && s.lineup?.slots?.[s.lineup.shape] && LISTS.every(k => Array.isArray(s[k]))) return s;
+    if (s?.v === 1 && s.lineup?.slots?.[s.lineup.shape] && LISTS.every(k => Array.isArray(s[k]))) { s.profile ??= start().profile; return s; }
   } catch { /* missing, corrupt or blocked: open on the sample */ }
-  return seed();
+  return start();
 }
 export function save(s, store = box()) {
   try { store.setItem(KEY, JSON.stringify(s)); return true; } catch { return false; }

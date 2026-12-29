@@ -1,7 +1,13 @@
-// Pure rules. Nothing here touches the page or storage.
+// Pure rules. Nothing here touches the page.
+import { PROGRAM } from './program.js';
+
+/** The coach's own program, or null while looking at the invented sample. */
+export const active = (() => {
+  try { return globalThis.localStorage?.getItem('touchline.program') === 'sample' ? null : PROGRAM; } catch { return PROGRAM; }
+})();
 
 // The demo is pinned to mid-season so matches, applications and gear are all live.
-export const TODAY = '2026-10-13';
+export const TODAY = active?.today || '2026-10-13';
 export const ROSTER_CAP = 28; // Division I women's soccer, schools covered by the House settlement
 
 export const LEVELS = [
@@ -25,6 +31,9 @@ export const MODULES = [
   { id: 'aid', name: 'Roster and aid', from: 'd1', what: 'Roster cap and scholarship planning' },
   { id: 'travel', name: 'Travel', from: 'd1', what: 'Trips, travel party and budget' },
 ];
+
+/** Starting state: the sample, with the program's own records laid over it. */
+export const startState = (sample, program) => (program ? { ...sample, ...program.data(sample) } : sample);
 
 const rank = id => LEVELS.findIndex(l => l.id === id);
 export const has = (level, moduleId) => {
@@ -86,6 +95,30 @@ export function removePlayer(s, id) {
   for (const g of s.gear) if (g.holder === id) { g.holder = ''; g.due = ''; }
   for (const t of s.trips) t.party = t.party.filter(p => p !== id);
   for (const e of s.events) if (e.att) delete e.att[id];
+}
+
+/** Win, loss, tie and goals from results such as "W 3\u20131". */
+export function season(events) {
+  const zero = () => ({ w: 0, l: 0, t: 0, gf: 0, ga: 0 });
+  const out = { all: zero(), home: zero(), away: zero(), conf: zero() };
+  for (const e of events) {
+    const m = e.type === 'Match' && /^([WLDT])\s+(\d+)\D+(\d+)/.exec(e.result || '');
+    if (!m) continue;
+    for (const k of ['all', /^at /i.test(e.title) ? 'away' : 'home', ...(e.conf ? ['conf'] : [])]) {
+      out[k][{ W: 'w', L: 'l', D: 't', T: 't' }[m[1]]]++; out[k].gf += +m[2]; out[k].ga += +m[3];
+    }
+  }
+  return out;
+}
+export const wlt = r => `${r.w}\u2013${r.l}\u2013${r.t}`;
+/** Goals scored by seniors, out of the squad's total. */
+export const seniorGoals = players => players.reduce((o, p) => {
+  const g = +p.g || 0; o.all += g; if (['Sr', 'Gr'].includes(p.year)) o.leaving += g; return o;
+}, { leaving: 0, all: 0 });
+/** Last name, with an initial when teammates share it. */
+export function shortName(p, players) {
+  const last = p.name.split(' ').slice(1).join(' ') || p.name;
+  return players.some(q => q !== p && q.name !== p.name && q.name.endsWith(' ' + last)) ? `${p.name[0]}. ${last}` : last;
 }
 
 export const aidTotals = players => {

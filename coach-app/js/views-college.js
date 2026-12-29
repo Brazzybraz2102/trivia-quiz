@@ -42,7 +42,7 @@ export function contacts(s, ui) {
 export function aid(s) {
   const t = L.aidTotals(s.players), staying = s.players.filter(p => !['Sr', 'Gr'].includes(p.year));
   const coming = s.recruits.filter(r => r.stage === 'Committed' && +r.grad === 2027).length;
-  const next = staying.length + coming, bar = (n, max) => html`<span class="bar"><i class="${n > max ? 'over' : ''}" style="width:${Math.min(100, max > 0 ? n / max * 100 : 100)}%"></i></span>`;
+  const next = staying.length + coming, bar = (n, max) => html`<span class="bar"><i class="${n > max ? 'over' : ''}" style="width:${Math.min(100, max > 0 ? n / max * 100 : n && 100)}%"></i></span>`;
   return html`${head('Roster and aid', `Women\u2019s soccer rosters are capped at ${L.ROSTER_CAP} at Division I schools covered by the House settlement.`, btn('Change aid budget', 'aid-budget', '', 'ghost'))}
   <div class="cols meters"><section><h2>This season</h2><p><b class="figure">${s.players.length}</b> of ${L.ROSTER_CAP} roster spots</p>${bar(s.players.length, L.ROSTER_CAP)}</section>
   <section><h2>Fall 2027 so far</h2><p><b class="figure">${next}</b> of ${L.ROSTER_CAP} roster spots</p>${bar(next, L.ROSTER_CAP)}<small>${staying.length} returning, ${coming} committed</small></section>

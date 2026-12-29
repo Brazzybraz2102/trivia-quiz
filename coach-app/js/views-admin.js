@@ -1,4 +1,5 @@
 import * as L from './logic.js';
+import { PROGRAM } from './program.js';
 import { head, btn, tag, chips } from './ui.js';
 const { html } = L;
 
@@ -12,8 +13,14 @@ export function feedback(s, ui) {
 }
 export const KINDS = ['Works', 'Change', 'Missing'];
 
+export const profile = (s, ui) => html`${head(s.profile.name || 'Your profile', [s.profile.title, s.team].filter(Boolean).join(', '), btn('Edit profile', 'profile'))}
+  <div class="cols"><section><h2>Program</h2><dl><dt>Team</dt><dd>${s.team}</dd><dt>Conference</dt><dd>${s.profile.conference || 'Not added'}</dd><dt>Home field</dt><dd>${s.profile.field || 'Not added'}</dd><dt>Roster</dt><dd>${s.players.length} players</dd></dl></section>
+  <section><h2>How we want to play</h2>${s.profile.style ? html`<p class="pre">${s.profile.style}</p>` : html`<p class="quiet">Not written yet. Edit the profile to add it.</p>`}</section>
+  ${L.active?.source ? html`<section><h2>Where this data came from</h2><p class="pre">${L.active.source}</p></section>` : ''}</div>
+  ${PROGRAM ? html`<section class="reset"><h2>Program shown</h2><p>${L.active ? 'Switch to the invented Larkfield Herons to show the app without real names. Each program keeps its own changes.' : `You\u2019re looking at the invented sample.`}</p>${L.active ? btn('Show the sample program', 'program', 'sample', 'ghost') : btn(`Show ${PROGRAM.team}`, 'program', PROGRAM.id)}</section>` : ''}`;
+
 export const plans = (s, ui) => html`${head('Plans', 'Each level includes everything before it. These prices are a starting point to test, not a final offer.')}
   ${ui.locked ? html`<p class="notice">${ui.locked.name} starts at the ${L.LEVELS.find(l => l.id === ui.locked.from).name} level. Choose it below to try it.</p>` : ''}
   <div class="levels">${L.LEVELS.map(l => html`<section class="${l.id === s.level ? 'on' : ''}"><h2>${l.name}</h2><p class="price"><b>${l.price ? L.money(l.price) : 'Free'}</b>${l.price ? ' a month' : ''}</p><p>${l.pitch}</p><small>${l.who}</small>
   <ul>${L.MODULES.filter(m => m.from === l.id).map(m => html`<li><b>${m.name}</b><span>${m.what}</span></li>`)}</ul>${l.id === s.level ? html`<p class="cur">You\u2019re viewing this level</p>` : btn(`View as ${l.name}`, 'level', l.id)}</section>`)}</div>
-  <section class="reset"><h2>Sample data</h2><p>Larkfield Herons, its players, recruits and opponents are invented, and the calendar is held at October 13, 2026 so every part of the season is active. Please don\u2019t enter real student details in this version.</p>${btn('Restore the sample', 'reset', '', 'ghost danger')}</section>`;
+  <section class="reset"><h2>Sample data</h2><p>${L.active ? 'Restoring puts back the program as it was first loaded.' : 'Larkfield Herons, its players, recruits and opponents are invented.'} The calendar is held at ${L.fmt(L.TODAY, { month: 'long', day: 'numeric', year: 'numeric' })} so every part of the season is active. Please don\u2019t enter real student details in this version.</p>${btn('Restore the sample', 'reset', '', 'ghost danger')}</section>`;

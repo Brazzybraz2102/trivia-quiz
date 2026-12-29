@@ -124,6 +124,7 @@ export function seed() {
   ];
   return {
     v: 1, level: 'college', team: 'Larkfield Herons', aidBudget: 14, players, events, plans, gear, recruits, opps, staff, trips, feedback: [],
+    profile: { name: '', title: 'Head coach', conference: '', field: 'Heron Stadium', style: '' },
     lineup: { shape: '4-3-3', slots: { '4-3-3': [['p1', 'p22'], ['p3', 'p19'], ['p4', 'p12'], ['p16', 'p5'], ['p2', 'p12'], ['p6', 'p18'], ['p8', 'p14'], ['p10', 'p15'], ['p11', 'p23'], ['p9', 'p17'], ['p7', 'p20']] } },
   };
 }

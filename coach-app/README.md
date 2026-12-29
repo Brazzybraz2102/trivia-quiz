@@ -13,6 +13,10 @@ npm run test:browser   # every screen at every level; needs Playwright
 - `js/seed.js`: the sample program. `js/store.js`: saving in the browser.
 - `js/views-*.js`: the screens. `js/ui.js`: dialogs and shared pieces. `js/app.js`: actions and navigation.
 
+`js/program.js` can hold one real program's profile, colors, roster and results. It ships empty. Keep a real one in
+`private/program.js`, which git ignores, and put it in place of `js/program.js` only when publishing privately.
+`node test/private.cjs` checks it.
+
 Not built yet: logins, shared data, payments, messaging, video. Don't enter real student data. The contact log is a
 record, not a compliance ruling. Prices are untested.
 

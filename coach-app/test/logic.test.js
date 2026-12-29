@@ -71,6 +71,19 @@ test('removing a player leaves no reference behind', () => {
   assert.equal(JSON.stringify(rest).includes(`"${id}"`), false);
 });
 
+test('season record splits home, away and conference', () => {
+  const m = (title, result, conf) => ({ type: 'Match', title, result, conf });
+  const r = L.season([m('vs A', 'W 3\u20131', true), m('at B', 'L 0\u20132'), m('at C', 'T 1\u20131', true), m('vs D', ''), { type: 'Practice', title: 'x', result: 'W 1\u20130' }]);
+  assert.deepEqual(r.all, { w: 1, l: 1, t: 1, gf: 4, ga: 4 });
+  assert.equal(L.wlt(r.away), '0\u20131\u20131'); assert.equal(L.wlt(r.conf), '1\u20130\u20131');
+});
+
+test('senior goals, and initials for teammates who share a last name', () => {
+  const ps = [{ name: 'Ann Reyes', year: 'Sr', g: 3 }, { name: 'Bo Reyes', year: 'Fr', g: 2 }, { name: 'Cy Van Dam', year: 'Jr' }];
+  assert.deepEqual(L.seniorGoals(ps), { leaving: 3, all: 5 });
+  assert.equal(L.shortName(ps[0], ps), 'A. Reyes'); assert.equal(L.shortName(ps[2], ps), 'Van Dam');
+});
+
 test('aid adds up in full scholarships', () => {
   assert.deepEqual(L.aidTotals([{ aid: 50 }, { aid: 25 }, { aid: 0 }, {}]), { full: 0.75, onAid: 2 });
 });
@@ -97,4 +110,16 @@ test('storage: round trip, corrupt, foreign and blocked', () => {
   for (const bad of ['{oops', 'null', '{"v":1}', '[]']) assert.equal(load(mem({ [KEY]: bad })).players.length, seed().players.length);
   const blocked = { getItem() { throw Error(); }, setItem() { throw Error(); } };
   assert.ok(load(blocked).players.length); assert.equal(save(s, blocked), false);
+});
+
+test('a program lays its own records over the sample', () => {
+  const s = L.startState(seed(), { data: b => ({ team: 'Test FC', players: b.players.slice(0, 2) }) });
+  assert.equal(s.team, 'Test FC'); assert.equal(s.players.length, 2); assert.ok(s.plans.length);
+  assert.equal(L.startState(seed(), null).team, 'Larkfield Herons');
+});
+
+test('saves from the first version still open', () => {
+  const old = seed(); delete old.profile; old.team = 'Kept';
+  const s = load(mem({ [KEY]: JSON.stringify(old) }));
+  assert.equal(s.team, 'Kept'); assert.equal(s.profile.title, 'Head coach');
 });
