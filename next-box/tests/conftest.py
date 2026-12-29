@@ -302,28 +302,83 @@ PRINT_COMMANDS = ("lp", "lpr", "lpstat", "lpoptions", "lpadmin", "lpinfo", "ippt
                   "cupsenable")
 
 
+# Programs that run the program named after them (env lpstat, nice lp, sh -c "lpstat -r"): every word after one
+# of these is looked at, so a print command can't hide behind it.
+COMMAND_RUNNERS = ("env", "nice", "nohup", "timeout", "stdbuf", "setsid", "sudo", "doas", "ionice", "chrt",
+                   "taskset", "time", "xargs", "exec", "command", "sh", "bash", "dash", "zsh", "ksh", "busybox")
+
+
+def _words(line: str) -> list[str]:
+    """The words of a shell line, split at spaces and at ; | & ( ) as a shell would."""
+    import shlex
+    try:
+        lex = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
+    except ValueError:
+        return line.split()
+
+
+def programs_in(args, shell: bool = False, executable=None) -> list[str]:
+    """Every name a process start could run as a program: the executable= one, the first word, and, behind
+    env/nice/sh -c and the like (COMMAND_RUNNERS), every word after it. A str is a shell line (every word
+    counts) or one program; bytes and paths are decoded, so b"lpstat" is caught too."""
+    found = [os.fsdecode(executable)] if executable is not None else []
+    if isinstance(args, (str, bytes, os.PathLike)):
+        text = os.fsdecode(args)
+        return found + (_words(text) if shell else [text, *_words(text)[:1]])
+    try:
+        argv = [os.fsdecode(a) for a in args]
+    except TypeError:
+        return found
+    if not argv:
+        return found
+    found.append(argv[0])
+    if os.path.basename(argv[0]) in COMMAND_RUNNERS:
+        for a in argv[1:]:
+            found += _words(a) if any(c in a for c in " ;|&()") else [a]
+    return found
+
+
+def check_print_programs(names, env=None) -> None:
+    """Fail the test when one of `names` is a real lp, lpstat, ... (a stand-in in the test's temp folder may run)."""
+    temp = os.path.realpath(tempfile.gettempdir())
+    for first in names:
+        if os.path.basename(first) not in PRINT_COMMANDS:
+            continue
+        path = first if "/" in first else shutil.which(first, path=(env or os.environ).get("PATH"))
+        if not path or not os.path.realpath(path).startswith(temp + os.sep):
+            raise AssertionError(f"tests must never run the real {os.path.basename(first)}")
+
+
 @pytest.fixture(autouse=True)
 def no_real_print_commands(monkeypatch):
-    """Fails the test if anything starts a real lp, lpstat, lpoptions, lpadmin, ipptool or driverless (any
-    subprocess: run, check_output, Popen). A stand-in script a test writes in its own temp folder may run (the
-    cups driver's `lp` test). On Mike's PC the real ones would ask (or print on) his real printers."""
-    import shlex
+    """Fails the test if anything starts a real lp, lpstat, lpoptions, lpadmin, ipptool or driverless: any
+    subprocess (run, check_output, Popen, with shell=True or executable=), os.system and os.posix_spawn(p),
+    including behind env, nice or sh -c (programs_in). A stand-in script a test writes in its own temp folder may
+    run (the cups driver's `lp` test). On Mike's PC the real ones would ask (or print on) his real printers."""
     import subprocess as sp
     real = sp.Popen
-    temp = os.path.realpath(tempfile.gettempdir())
 
     class GuardedPopen(real):
         def __init__(self, args, *a, **k):
-            try:
-                first = (shlex.split(args) if isinstance(args, str) else [os.fspath(args[0])])[0]
-            except (ValueError, IndexError, TypeError):
-                first = ""
-            if os.path.basename(first) in PRINT_COMMANDS:
-                path = first if "/" in first else shutil.which(first, path=(k.get("env") or os.environ).get("PATH"))
-                if not path or not os.path.realpath(path).startswith(temp + os.sep):
-                    raise AssertionError(f"tests must never run the real {os.path.basename(first)}")
+            check_print_programs(programs_in(args, bool(k.get("shell")), k.get("executable")), k.get("env"))
             super().__init__(args, *a, **k)
     monkeypatch.setattr(sp, "Popen", GuardedPopen)
+    real_system, real_spawn, real_spawnp = os.system, os.posix_spawn, os.posix_spawnp
+
+    def system(command):
+        check_print_programs(programs_in(command, shell=True))
+        return real_system(command)
+
+    def spawn(real_one):
+        def guarded(path, argv, env, *a, **k):
+            check_print_programs([os.fsdecode(path), *programs_in(argv)], env)
+            return real_one(path, argv, env, *a, **k)
+        return guarded
+    monkeypatch.setattr(os, "system", system)
+    monkeypatch.setattr(os, "posix_spawn", spawn(real_spawn))
+    monkeypatch.setattr(os, "posix_spawnp", spawn(real_spawnp))
 
 
 @pytest.fixture(autouse=True)
@@ -335,6 +390,7 @@ def no_real_cups(monkeypatch):
     def no_cups(argv, timeout, data=None):
         raise sysprint.NoCups(sysprint.NO_CUPS)
     monkeypatch.setattr(sysprint, "_run", no_cups)
+    monkeypatch.setattr(sysprint, "read_ppd", lambda queue: "")  # never this PC's real PPDs
     sysprint.forget_capabilities()
     yield
     sysprint.forget_capabilities()

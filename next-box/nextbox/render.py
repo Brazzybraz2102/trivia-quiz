@@ -344,16 +344,32 @@ def sharp_mono(img: Image.Image) -> Image.Image:
     """1-bit for a thermal printer, tuned for sharpness: text and lines at a hard threshold (crisp edges, no
     speckles), and only the parts that are pictures (wide areas of in-between grays: a photo, a shaded doodle)
     sharpened a little and dithered (Floyd–Steinberg), so a face or a drawing still reads in black dots."""
-    from PIL import ImageFilter
+    from PIL import ImageChops, ImageFilter
     gray = img.convert("L")
     hard = gray.point(lambda p: 0 if p < 128 else 255, mode="1")
-    mid = gray.point(lambda p: 255 if 48 <= p <= 207 else 0)
-    # A pixel is in a picture when nearly half of the 11 × 11 dots around it are gray: the soft edge resizing
-    # leaves along a letter is a dot or two wide, so text (even a ticket's smallest) never counts.
-    picture = mid.filter(ImageFilter.BoxBlur(5)).point(lambda p: 255 if p >= 115 else 0)
+
+    def dense(low: int, high: int) -> Image.Image:
+        """Where nearly half of the 11 × 11 dots around a pixel are grays from `low` to `high`."""
+        return (gray.point(lambda p: 255 if low <= p <= high else 0).filter(ImageFilter.BoxBlur(5))
+                .point(lambda p: 255 if p >= 115 else 0))
+    # A picture starts where the mid grays are dense: the soft edge resizing leaves along a letter is a dot or two
+    # wide, so text (even a ticket's smallest) never counts, and a text-only ticket is the plain threshold.
+    picture = dense(48, 207)
     if picture.getbbox() is None:
         return hard
-    picture = picture.filter(ImageFilter.MaxFilter(5))
+    # Then it takes in the light and dark tones it touches (sky, light skin, shadows: 6 to 249), so they're dotted
+    # too instead of turning pure white or black at a hard edge. Grown on a quarter-size mask, which is quick.
+    soft = dense(6, 249)
+    small = (max(1, gray.width // 4), max(1, gray.height // 4))
+    reach_soft = soft.resize(small, Image.BOX).point(lambda p: 255 if p >= 128 else 0)
+    reach = ImageChops.darker(picture.resize(small, Image.BOX).point(lambda p: 255 if p else 0), reach_soft)
+    for _ in range(4 * max(small)):
+        grown = ImageChops.darker(reach.filter(ImageFilter.MaxFilter(3)), reach_soft)
+        if grown.tobytes() == reach.tobytes():
+            break
+        reach = grown
+    reach = reach.resize(gray.size, Image.NEAREST).filter(ImageFilter.MaxFilter(9))
+    picture = ImageChops.lighter(picture, ImageChops.darker(reach, soft)).filter(ImageFilter.MaxFilter(5))
     dots = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=70, threshold=2)).convert("1")
     return Image.composite(dots, hard, picture)
 

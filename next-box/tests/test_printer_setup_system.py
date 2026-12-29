@@ -302,6 +302,7 @@ def test_the_password_card_and_the_walkthrough_each_have_their_own_message():
 def test_the_browser_tests_stand_in_for_cups_and_never_print():
     serve = (ROOT / "tests" / "browser" / "serve.py").read_text()
     assert "sysprint._run = fake_cups" in serve and "printer._send_raster = refuse_to_print" in serve
+    assert 'sysprint.read_ppd = lambda queue: ""' in serve  # never this computer's own PPDs either
     assert 'NEVER_RUN = ("lp", "lpr", "lpadmin", "cupsaccept", "cupsenable")' in serve
     assert "subprocess.run" not in serve and "Popen" not in serve
     spec = (ROOT / "tests" / "browser" / "setup-printer.spec.js").read_text()

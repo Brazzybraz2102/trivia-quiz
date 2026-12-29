@@ -174,6 +174,12 @@ NO_NETWORK_HOSTED = ("This Next Box runs online, so it can't see your home netwo
                      "which labels it has.")
 NO_PRINTER_HERE_HOSTED = ("This Next Box runs online, so it has no printer of its own: everyone prints from their "
                           "own device (Print on paper, or Save label image).")
+# A system printer's "printed" means CUPS has the job: a printer that's off gets it when it's back on, within
+# sysprint.JOB_CANCEL_AFTER (then CUPS cancels it). And an lp that ran out of time may still have handed it over.
+SYSTEM_QUEUED_NOTE = ("Sent to this computer's print queue for {name}. If the printer is off, it may come out once "
+                      "it's back on, until the computer cancels the job after {minutes} minutes.")
+SYSTEM_MAYBE_SENT_NOTE = ("{name}'s print queue on this computer didn't answer in time, so the label may still come "
+                          "out: look at the printer's queue (Settings → Printers) before printing again.")
 QUEUED_NOTE = "Sent to your home printer helper. It prints when the helper is running on the computer next to the printer."
 AUTO_PRINT_HOSTED = "This Next Box runs online, so there's no printer for Home Assistant's automatic print to go to."
 
@@ -316,14 +322,22 @@ def _finish(ctx: Context, *, reason: str, kind: str, title: str, draw: Callable[
                 if printer.print_image(part, ctx.settings, dry_run=dry, cfg=cfg):
                     sent_parts += 1
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:  # off, unplugged, out of reach
+        from .sysprint import MaybeSent
         failed = {**record, "dry_run": sent_parts == 0, "failed": True, "sent_parts": sent_parts,
                   "error": type(exc).__name__,  # the kind of problem only: messages can hold addresses
-                  "note": (f"{cfg.name} didn't answer"
+                  "note": (SYSTEM_MAYBE_SENT_NOTE.format(name=cfg.name) if isinstance(exc, MaybeSent)
+                           else f"{cfg.name} didn't answer"
                            + (f" after {sent_parts} of {len(parts)} stickers" if sent_parts else "")
                            + ". Is it on? Tap Print on paper instead." + printer.trouble_hint(cfg))}
         ctx.store.save_printed(failed, png=img, parts=keep)
         return {"status": "failed", **failed}
-    if record["dry_run"] == bool(sent_parts):  # the printer module had the last word on dry runs
+    if sent_parts and cfg.driver == "system":  # CUPS has it: say so, not that it's on paper
+        from . import sysprint
+        queued_note = SYSTEM_QUEUED_NOTE.format(name=cfg.name, minutes=sysprint.JOB_CANCEL_AFTER // 60)
+        record["note"] = f"{record.get('note', '')} {queued_note}".strip()
+        record["dry_run"] = False
+        ctx.store.save_printed(record, png=img, parts=keep)
+    elif record["dry_run"] == bool(sent_parts):  # the printer module had the last word on dry runs
         record["dry_run"] = not sent_parts
         ctx.store.save_printed(record, png=img, parts=keep)
     return {"status": "printed" if sent_parts else "dry_run", **record}

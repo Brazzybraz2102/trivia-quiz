@@ -139,7 +139,7 @@ def test_queues_from_lpstat(cups):
     assert (brother.kind, brother.accepting, brother.enabled) == ("dnssd", True, True)
     assert brother.device == "dnssd://Brother QL-1110NWB._ipp._tcp.local/"
     assert office.kind == "ipps" and office.default and not brother.default
-    assert office.device == "ipps://192.168.1.40:631/ipp/print"  # never the password or the token
+    assert office.device == "ipps://192.168.1.40:631"  # never the password or the token (with an @: the host only)
     assert "hunter2" not in str([q.public() for q in queues.values()]) and "token" not in office.device
     assert (epson.kind, epson.accepting, epson.enabled) == ("usb", False, False)
 
@@ -354,6 +354,7 @@ def test_print_pdf_builds_the_lp_command_and_sends_the_pdf(cups):
     assert job == "Brother_QL_1110NWB-42"
     assert cups.calls[-1] == ["lp", "-d", "Brother_QL_1110NWB", "-n", "1", "-t", "Next Box",
                               "-o", "media=Custom.62x33.87mm", "-o", "print-scaling=none", "-o", "fit-to-page=false",
+                              "-o", "job-cancel-after=600",
                               "-o", "print-color-mode=monochrome", "-o", "ColorModel=Gray", "--"]
     assert cups.sent == [pdf]
     sysprint.print_pdf("HP_OfficeJet_Pro_9010", pdf, "Letter", copies=2, color=True)
@@ -492,7 +493,8 @@ def test_doctor_lines(cups):
                       "sudo cupsenable Epson_TM_T20III && sudo cupsaccept Epson_TM_T20III")
     assert len(out) == 3  # the Brother is fine: no line of its own
     cups.running = False
-    assert lines([], cups) == [("bad", "the system print service (CUPS) isn't running", "sudo systemctl start cups")]
+    assert lines([system()], cups) == [("bad", "the system print service (CUPS) isn't running",
+                                        "sudo systemctl start cups")]
     assert not any(c[0] in ("lp", "lpadmin", "cupsaccept", "cupsenable") for c in cups.calls)  # it only asks
 
 
@@ -554,3 +556,205 @@ def test_doctors_printer_checks_ask_cups_once_and_knock_on_nothing(ctx, cups, mo
     assert "the system print service (CUPS) is running, with 3 printer(s) on this computer" in texts
     assert ("printer Receipts (Epson_TM_T20III) isn't taking jobs" in texts
             and not any(c[0] == "lp" for c in cups.calls))
+
+
+# --- review fixes -------------------------------------------------------------------------------
+@pytest.mark.parametrize("uri, shown", [
+    ("smb://WORKGROUP/user:pass@server/printer", "smb://server"),        # smbspool: before the LAST @ is secret
+    ("beh:/1/3/5/socket://user:pw@host:9100", "beh://host:9100"),         # a wrapper backend's own address
+    ("ipp://host/x%3Fpassword%3Dsecret", "ipp://host/x"),                 # an encoded ? is still a query
+    ("ipp://u%3Ap%40host/x", "ipp://host"),                               # an encoded @ is still a password
+    ("ipps://officeadmin:hunter2@192.168.1.40:631/ipp/print?token=abc", "ipps://192.168.1.40:631"),
+    ("dnssd://Brother%20QL-1110NWB._ipp._tcp.local/?uuid=e3", "dnssd://Brother QL-1110NWB._ipp._tcp.local/"),
+    ("usb://EPSON/TM-T20III?serial=X5PH001234", "usb://EPSON/TM-T20III"),
+    ("socket://192.168.1.9:9100", "socket://192.168.1.9:9100"),
+    ("", ""), ("no scheme", ""),
+])
+def test_safe_device_never_shows_a_password_or_query(uri, shown):
+    out = sysprint.safe_device(uri)
+    assert out == shown
+    assert not any(secret in out for secret in ("pass", "pw", "secret", "hunter2", "token", "serial", "?", "@"))
+
+
+def test_a_print_command_behind_a_wrapper_is_still_stopped(tmp_path):
+    import os
+    lpstat = ["lpstat", "-r"]
+    starts = (
+        lambda: subprocess.run(["env", *lpstat]), lambda: subprocess.run(["sh", "-c", "lpstat -r"]),
+        lambda: subprocess.run(["nice", "-n", "5", *lpstat]), lambda: subprocess.run("env lpstat -r", shell=True),
+        lambda: subprocess.run(["echo", "x"], executable="lpstat"), lambda: subprocess.run([b"lpstat", b"-r"]),
+        lambda: subprocess.run(["bash", "-c", "true; lpoptions -l"]), lambda: os.system("lpstat -r"),
+        lambda: os.posix_spawnp("lpstat", lpstat, os.environ), lambda: os.posix_spawn("/usr/bin/lp", ["lp"], {}),
+    )
+    for start in starts:
+        with pytest.raises(AssertionError, match="never run the real"):
+            start()
+    assert subprocess.run(["env", "true"]).returncode == 0  # other programs behind env still run
+
+
+def test_doctor_is_quiet_about_a_stopped_cups_nothing_needs(cups):
+    cups.running = False
+    assert lines([], cups) == []  # a household with only a Brother QL or ESC/POS printer: CUPS off is fine
+    assert sysprint.check([], cups, needed=True)[0][0] == "bad"  # an older "cups" printer does need it
+
+    def down(argv, timeout, data=None):
+        return subprocess.CompletedProcess(argv, 1, b"", b"lpstat: Unable to connect to server")
+    assert sysprint.check([], down) == []
+    assert sysprint.check([system()], down)[0][0] == "bad"
+
+
+def test_doctor_with_label_printers_only_and_cups_stopped_is_clean(ctx, cups):
+    cups.running = False
+    reg = Printers(ctx.settings.data_dir, ctx.settings)
+    reg.add({"driver": "escpos", "name": "Kitchen", "address": "192.168.1.60:9100"})
+    ctx.settings.printer_ip = ""
+    say = []
+    import unittest.mock as mock
+    with mock.patch.object(printer, "is_reachable", lambda *a, **k: True):
+        doctor._printer_checks(ctx.settings, lambda *a: say.append(a))
+    assert not any(level == doctor.BAD for level, *_ in say), say
+
+
+ROLL_ONLY_CAPS = """\
+PageSize/Media Size: *Custom.WIDTHxHEIGHT
+ColorModel/Output Mode: *Gray
+Resolution/Resolution: *300dpi
+"""
+FIXED_AND_CUSTOM_CAPS = """\
+PageSize/Media Size: *62x100mm 29x90mm Custom.WIDTHxHEIGHT
+ColorModel/Output Mode: *Gray
+Resolution/Resolution: 203dpi *300dpi
+"""
+# What CUPS's ppdCreateFromIPP writes for a roll printer: the roll is only a custom size range, plus the margins
+PPD = """\
+*PPD-Adobe: "4.3"
+*DefaultPageSize: 62x100mm
+*PaperDimension 62x100mm/62 x 100mm: "175.75 283.46"
+*ImageableArea 62x100mm/62 x 100mm: "4.25 4.25 171.5 279.21"
+*PaperDimension DC03/DK-11202: "175.75 283.46"
+*PaperDimension B5/JIS B5: "515.91 728.5"
+*ParamCustomPageSize Width: 1 points 34.02 175.75
+*ParamCustomPageSize Height: 2 points 36 2834.65
+*HWMargins: 4.25 4.25 4.25 4.25
+"""
+
+
+def test_a_roll_cups_lists_only_as_a_custom_size_can_be_picked():
+    roll_only = sysprint.parse_lpoptions("QL", ROLL_ONLY_CAPS, PPD)
+    assert [(m.width_mm, m.roll) for m in roll_only.media] == [(62, True)]
+    assert sysprint.suggest_media(roll_only) == roll_only.media[0].name
+    assert roll_only.media[0].label == "62 mm roll (each label as long as it needs)"
+    both = sysprint.parse_lpoptions("QL", FIXED_AND_CUSTOM_CAPS)  # no PPD: the label widths it takes
+    assert {(m.width_mm, m.roll) for m in both.media} >= {(62, True), (29, True), (62, False)}
+    assert both.default_media == "62x100mm"
+    assert not any(m.roll for m in sysprint.parse_lpoptions("Q", "PageSize/Media Size: *Custom.WIDTHxHEIGHT").media)
+
+
+def test_a_custom_range_roll_validates_and_sends_each_labels_length(monkeypatch):
+    calls = []
+
+    def fake(argv, timeout, data=None):
+        calls.append(argv)
+        if argv[:2] == ["lpstat", "-e"]:
+            return subprocess.CompletedProcess(argv, 0, b"QL\n", b"")
+        if argv[0] == "lpstat":
+            return subprocess.CompletedProcess(argv, 0, b"printer QL is idle.  enabled since x\n"
+                                               b"device for QL: dnssd://QL._ipp._tcp.local/\nQL accepting requests\n", b"")
+        if argv[0] == "lpoptions":
+            return subprocess.CompletedProcess(argv, 0, ROLL_ONLY_CAPS.encode(), b"")
+        if argv[0] == "lp":
+            return subprocess.CompletedProcess(argv, 0, b"request id is QL-7 (0 file(s))\n", b"")
+        raise AssertionError(argv)
+    monkeypatch.setattr(sysprint, "_run", fake)
+    monkeypatch.setattr(sysprint, "read_ppd", lambda queue: PPD.replace("*HWMargins", "*NoMargins"))
+    cfg = validate({"driver": "system", "name": "QL", "queue": "QL"}, check_queue=True)
+    assert cfg.media_roll and cfg.media_w_mm == 62 and cfg.media.startswith("roll_custom_")
+    part = render.finalize(ticket(render.WIDTH, 400), cfg.width_px, style="thermal")
+    REAL_SEND(part, cfg)
+    assert any(a.startswith("media=Custom.62x") for a in calls[-1])
+
+
+def test_sizes_with_no_dimensions_in_their_names_come_from_the_ppd():
+    caps = sysprint.parse_lpoptions("QL", "PageSize/Media Size: *DC03 62x100mm B5 RP80x297", PPD)
+    assert caps.find("DC03") and (caps.find("DC03").width_mm, caps.find("DC03").height_mm) == (62, 100)
+    assert caps.other_media == ["RP80x297"]  # not in the PPD: still can't be read
+    assert sysprint.size_mm("B5")[:2] == (182, 257) and sysprint.size_mm("ISOB5")[:2] == (176, 250)  # JIS B5
+    assert (caps.find("B5").width_mm, caps.find("B5").height_mm) == pytest.approx((182, 257), abs=0.1)
+
+
+def test_the_printers_margins_are_kept_clear(monkeypatch, cups):
+    monkeypatch.setitem(CAPS, "Brother_QL_1110NWB", "PageSize/Media Size: *62x100mm Custom.WIDTHxHEIGHT\n"
+                        "Resolution/Resolution: *300dpi\n")
+    monkeypatch.setattr(sysprint, "read_ppd", lambda queue: PPD)
+    die = system("62x100mm")
+    assert die.margins_mm == pytest.approx([1.5, 1.5, 1.5, 1.5], abs=0.01)
+    assert die.width_px == round(59 * 300 / 25.4) == 697  # drawn inside the printable area, not the whole label
+    roll = system(next(m.name for m in sysprint.capabilities("Brother_QL_1110NWB").media if m.roll))
+    assert roll.width_px == 697
+    part = render.finalize(ticket(render.WIDTH, 300), roll.width_px, style="thermal")
+    pdf = printer.exact_pdf(part, roll)
+    ((w, h),) = media_box(pdf)
+    assert w == pytest.approx(mm_pt(62), abs=0.01)
+    assert placed(pdf)[0][0] == pytest.approx(732 * 72 / 300, abs=0.01)  # the page's width, the ticket inset
+    big = printer.exact_pdf(render.finalize(ticket(render.WIDTH, 3000), die.width_px, style="thermal"), die)
+    assert all(b == pytest.approx((mm_pt(62), mm_pt(100)), abs=0.01) for b in media_box(big))
+
+
+def test_moving_to_another_printer_takes_its_resolution(ctx, cups, monkeypatch):
+    reg = Printers(ctx.settings.data_dir, ctx.settings)
+    cfg = reg.add({"driver": "system", "name": "Office", "queue": "HP_OfficeJet_Pro_9010", "media": "Letter"})
+    assert cfg.dpi == 600
+    moved = reg.update(cfg.id, {"queue": "Epson_TM_T20III", "media": "80x200mm"})
+    assert moved.dpi == 203  # the receipt printer's own, not the office printer's 600
+    kept = reg.update(cfg.id, {"queue": "HP_OfficeJet_Pro_9010", "media": "A4", "dpi": 300})
+    assert kept.dpi == 300  # one the person picked stays
+    pdf = printer.exact_pdf(render.finalize(ticket(render.WIDTH), kept.width_px, style="gray"), kept)
+    sysprint.print_pdf("HP_OfficeJet_Pro_9010", pdf, "A4", dpi=300)
+    assert "Resolution=300dpi" in cups.calls[-1]  # asked for, so CUPS doesn't resample the dots
+    sysprint.print_pdf("HP_OfficeJet_Pro_9010", pdf, "A4", dpi=600)
+    assert not any(a.startswith("Resolution=") for a in cups.calls[-1])  # its default: nothing to ask
+
+
+def test_a_system_print_says_it_went_to_the_queue_and_a_timed_out_one_may_still_print(ctx, cups, monkeypatch):
+    ctx.settings.dry_run = False
+    reg = Printers(ctx.settings.data_dir, ctx.settings)
+    reg.add({"driver": "system", "name": "Brother QL", "queue": "Brother_QL_1110NWB", "media": "oe_62x100mm"})
+    c = dataclasses.replace(ctx, printers=reg)
+    monkeypatch.setattr(printer, "_send_raster", lambda img, cfg: None)
+    result = jobs.print_text(c, "Buy milk", "NOTE")
+    assert result["status"] == "printed" and "print queue for Brother QL" in result["note"]
+    assert "10 minutes" in result["note"]
+
+    def times_out(img, cfg):
+        raise sysprint.MaybeSent("lp ran out of time")
+    monkeypatch.setattr(printer, "_send_raster", times_out)
+    result = jobs.print_text(c, "Buy milk", "NOTE")
+    assert result["status"] == "failed" and "may still come out" in result["note"]
+
+    def slow(argv, timeout, **kw):
+        raise subprocess.TimeoutExpired(argv, timeout)
+    monkeypatch.setattr(sysprint.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(sysprint.subprocess, "run", slow)
+    with pytest.raises(sysprint.MaybeSent, match="before printing again"):
+        REAL_RUN(["lp", "-d", "Q", "--"], 60, b"%PDF-")
+    with pytest.raises(sysprint.SysPrintError) as exc:
+        REAL_RUN(["lpstat", "-e"], 10)
+    assert not isinstance(exc.value, sysprint.MaybeSent)
+
+
+def test_thermal_style_dots_a_photos_light_and_dark_tones():
+    ramp = Image.new("L", (512, 100))
+    ramp.putdata([x // 2 for y in range(100) for x in range(512)])
+    out = render.sharp_mono(ramp)
+
+    def black_at(level):
+        part = out.crop((level * 2 - 10, 20, level * 2 + 10, 80)).convert("L")
+        return part.tobytes().count(0) / (part.width * part.height)
+    assert black_at(230) == pytest.approx(0.10, abs=0.03)  # 10% gray: dotted, not pure white
+    assert black_at(204) == pytest.approx(0.20, abs=0.03)
+    assert black_at(26) == pytest.approx(0.90, abs=0.03)   # and the shadows: dotted, not solid black
+    ticket_ = render.render_label("Tuesday", "December 29", [render.Row(1, "Water the plants"),
+                                                             render.Row(2, "Pay the electric bill", "p1")], code="AB12")
+    for width in (732, 576, 343):
+        text = ticket_.resize((width, round(ticket_.height * width / ticket_.width)), Image.LANCZOS)
+        assert render.sharp_mono(text).tobytes() == render.finalize(text, width).tobytes()  # text: unchanged

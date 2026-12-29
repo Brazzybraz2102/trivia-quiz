@@ -134,6 +134,7 @@ def prepare(data_dir: Path, hosted: bool = False) -> None:
     from nextbox.auth import Accounts
     server.UPDATE_URL = "http://127.0.0.1:9/never-asked"  # a closed port here, not GitHub
     sysprint._run = fake_cups               # this computer's printers are stand-ins (hosted never asks anyway)
+    sysprint.read_ppd = lambda queue: ""    # and so are their PPDs: never this computer's own
     printer._send_raster = refuse_to_print  # and nothing reaches a printer, even past the dry run
     accounts = Accounts(data_dir)
     people = {k: v for k, v in json.loads((HERE / "accounts.json").read_text()).items() if not k.startswith("_")}

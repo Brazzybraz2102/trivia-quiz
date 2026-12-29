@@ -40,6 +40,10 @@ class SysPrintError(RuntimeError):
     """A plain-words problem with the system print service or one of its printers."""
 
 
+class MaybeSent(SysPrintError):
+    """lp didn't answer in time, after the scheduler may already have taken the job: it may still print."""
+
+
 class NoCups(SysPrintError):
     """CUPS (or the one command needed) isn't installed on this computer."""
 
@@ -55,6 +59,9 @@ def _run(argv: list[str], timeout: float, data: bytes | None = None) -> subproce
     try:
         return subprocess.run(argv, input=data, capture_output=True, timeout=timeout, env=env, check=False)
     except subprocess.TimeoutExpired:
+        if argv[0] == "lp":  # the scheduler may have the job already: printing again could make a second label
+            raise MaybeSent("the system print service didn't answer in time, and the label may still come out: "
+                            "look at the printer's queue (Settings → Printers) before printing again") from None
         raise SysPrintError(f"the system print service didn't answer within {int(timeout)} s "
                             "(is CUPS running? sudo systemctl restart cups)") from None
 
@@ -93,15 +100,21 @@ def uri_kind(uri: str) -> str:
 
 
 def safe_device(uri: str) -> str:
-    """A device URI without what could be secret: no user:password, no query or fragment. Never the raw URI."""
-    try:
-        parts = urlsplit(uri.strip())
-    except ValueError:
+    """A device URI without what could be secret: no user:password, no query or fragment. Never the raw URI.
+
+    Unquoted first, so an encoded "?" or "@" counts too. An "@" anywhere after the scheme can mark a password,
+    and not only in the host part: smbspool reads `smb://WORKGROUP/user:pass@server/printer` (the text before
+    the last "@" of the whole address), and a wrapper backend holds another address (`beh:/1/3/5/socket://
+    user:pw@host:9100`). So with an "@", only the scheme and the host after the last "@" are shown."""
+    text = re.sub(r"[\x00-\x1f\x7f]", "", unquote(uri.strip()))
+    text = re.split(r"[?#]", text, maxsplit=1)[0]
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]*):(.*)", text)
+    if not m:
         return ""
-    if not parts.scheme:
-        return ""
-    host = parts.netloc.rsplit("@", 1)[-1]  # never the user:password before the @
-    return f"{parts.scheme}://{unquote(host)}{unquote(parts.path)}"
+    scheme, rest = m.group(1).lower(), m.group(2)
+    if "@" in rest:
+        return f"{scheme}://{rest.rsplit('@', 1)[1].split('/', 1)[0]}"
+    return f"{scheme}://{rest[2:] if rest.startswith('//') else rest}"
 
 
 def parse_lpstat(names: str, status: str, default: str = "") -> list[Queue]:
@@ -223,7 +236,8 @@ def addable(queues: list[Queue] | None = None, run=None) -> list[Addable]:
 NAMED_SIZES_MM = {  # the PPD and IPP names CUPS uses for common sheets
     "letter": (215.9, 279.4), "legal": (215.9, 355.6), "executive": (184.15, 266.7), "statement": (139.7, 215.9),
     "tabloid": (279.4, 431.8), "a3": (297, 420), "a4": (210, 297), "a5": (148, 210), "a6": (105, 148),
-    "b5": (176, 250), "envdl": (110, 220), "env10": (104.78, 241.3), "postcard": (100, 148),
+    "b5": (182, 257), "isob5": (176, 250),  # a PPD's (and CUPS's) "B5" is JIS B5; ISO B5 is "ISOB5"
+    "envdl": (110, 220), "env10": (104.78, 241.3), "postcard": (100, 148),
 }
 UNIT_MM = {"mm": 1.0, "cm": 10.0, "in": 25.4, "pt": 25.4 / 72, "": None}
 
@@ -254,6 +268,11 @@ class Capabilities:
     gray_choice: str = ""         # the ColorModel choice that prints gray, when the printer has one
     resolutions: list[int] = field(default_factory=list)
     default_resolution: int = 0
+    resolution_option: str = ""   # the option's own name ("Resolution") and each dpi's choice ("300x600dpi"),
+    resolution_choices: dict[str, str] = field(default_factory=dict)  # so lp can ask for the one picked
+    custom_w_mm: list[float] = field(default_factory=list)  # [narrowest, widest] a custom size or roll may be
+    margins_mm: dict[str, list[float]] = field(default_factory=dict)  # per size: [left, bottom, right, top]
+    custom_margins_mm: list[float] = field(default_factory=list)      # the same, for custom sizes and rolls
     media_types: list[str] = field(default_factory=list)
     default_media: str = ""
 
@@ -337,8 +356,9 @@ GRAY_WORDS = ("gray", "grey", "grayscale", "mono", "monochrome", "black", "kgray
               "auto-monochrome", "bi-level", "fastgray")
 
 
-def parse_lpoptions(queue: str, text: str) -> Capabilities:
-    """`lpoptions -p QUEUE -l`: one option per line, "Name/Plain name: choice *default choice ..."."""
+def parse_lpoptions(queue: str, text: str, ppd: str = "") -> Capabilities:
+    """`lpoptions -p QUEUE -l`: one option per line, "Name/Plain name: choice *default choice ...". `ppd`: the
+    queue's PPD, when it could be read (read_ppd), for what lpoptions leaves out."""
     caps = Capabilities(queue)
     named = {"letter": "Letter", "legal": "Legal", "a4": "A4", "a5": "A5", "a6": "A6", "executive": "Executive",
              "statement": "Statement"}
@@ -353,6 +373,8 @@ def parse_lpoptions(queue: str, text: str) -> Capabilities:
             if low == "pageregion" and caps.media:
                 continue
             for c in choices:
+                if c.lower().startswith(("custom_min_", "custom_max_", "roll_min_")):
+                    _custom_width(caps, c)
                 if c.lower() in ("custom.widthxheight", "custom") or c.lower().startswith(("custom_min_",
                                                                                             "custom_max_")):
                     caps.custom = True
@@ -367,6 +389,7 @@ def parse_lpoptions(queue: str, text: str) -> Capabilities:
                     continue  # the shortest a roll takes: not a size to pick
                 if roll and c.lower().startswith("roll_"):
                     caps.custom = True  # IPP rolls take any length up to their max
+                    _custom_width(caps, c)
                 if any(m.name == c for m in caps.media):
                     continue
                 base = re.sub(r"\.(Borderless|Fullbleed|FullBleed|Transverse)$", "", c).lower()
@@ -386,14 +409,140 @@ def parse_lpoptions(queue: str, text: str) -> Capabilities:
                 m = re.match(r"(\d+)(?:x\d+)?dpi", c)
                 if m and int(m.group(1)) not in caps.resolutions:
                     caps.resolutions.append(int(m.group(1)))
+                if m and MEDIA_NAME.fullmatch(c):
+                    caps.resolution_choices.setdefault(m.group(1), c)
+            if not caps.resolution_option and caps.resolution_choices and MEDIA_NAME.fullmatch(key):
+                caps.resolution_option = key
             m = re.match(r"(\d+)", default or "")
             caps.default_resolution = int(m.group(1)) if m else (caps.resolutions[0] if caps.resolutions else 0)
         elif low in ("mediatype", "media-type"):
             caps.media_types = choices
+    if ppd:
+        _from_ppd(caps, ppd)
+    _custom_rolls(caps)
     if not caps.default_media and caps.media:
         caps.default_media = caps.media[0].name
         caps.media[0].default = True
     return caps
+
+
+def _custom_width(caps: Capabilities, name: str) -> None:
+    """Widen [narrowest, widest] by a custom_min_/custom_max_/roll_min_/roll_max_ size's width."""
+    m = re.search(r"_(\d+(?:\.\d+)?)x\d+(?:\.\d+)?(mm|in)$", name.lower())
+    if not m:
+        return
+    w = _mm(_num(m.group(1)), m.group(2))
+    caps.custom_w_mm = [min(caps.custom_w_mm[0], w), max(caps.custom_w_mm[1], w)] if caps.custom_w_mm else [w, w]
+
+
+CUSTOM_ROLL = "roll_custom_{}mm"  # a roll offered from a custom size range: lp gets Custom.WxLmm, never this name
+
+
+def _custom_rolls(caps: Capabilities) -> None:
+    """A printer that takes any size but lists no roll (CUPS turns an IPP printer's roll_min_/roll_max_ into a
+    custom size range, so `lpoptions -l` shows only Custom.WIDTHxHEIGHT): offer a continuous roll as wide as the
+    widest custom size, and as wide as each one-size label it lists that fits the range (a 62 × 100 mm label
+    printer takes 62 mm wide custom sizes). Each label is then cut to its own length (Custom.WxLmm)."""
+    if not caps.custom or any(m.roll for m in caps.media):
+        return
+    low, high = caps.custom_w_mm or (0.0, 0.0)
+    widths = [high] if high else []
+    widths += [m.width_mm for m in caps.media
+               if m.height_mm and m.width_mm < PAPER_MIN_MM and (not high or low <= m.width_mm <= high)]
+    for w in dict.fromkeys(round(w, 2) for w in widths if 10 <= w <= 330):
+        n = f"{w:.2f}".rstrip("0").rstrip(".")
+        caps.media.append(Media(CUSTOM_ROLL.format(n), w, 0.0, True, 0.0, False, _label_for(w, 0, True)))
+
+
+def parse_ppd(text: str) -> dict:
+    """The parts of a queue's PPD that `lpoptions -l` leaves out: each size's dimensions (*PaperDimension, points)
+    and printable area (*ImageableArea), the custom size range (*ParamCustomPageSize Width) and the hardware
+    margins for custom sizes (*HWMargins)."""
+    out: dict = {"sizes": {}, "areas": {}, "custom_w": None, "hw": None}
+    for line in text.splitlines():
+        m = re.match(r'\*(PaperDimension|ImageableArea)\s+([^/:\s]+)[^:]*:\s*"([^"]*)"', line)
+        if m:
+            nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", m.group(3))]
+            if m.group(1) == "PaperDimension" and len(nums) == 2:
+                out["sizes"][m.group(2)] = nums
+            elif m.group(1) == "ImageableArea" and len(nums) == 4:
+                out["areas"][m.group(2)] = nums
+            continue
+        m = re.match(r"\*ParamCustomPageSize\s+Width:\s*\d+\s+points\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)", line)
+        if m:
+            out["custom_w"] = [float(m.group(1)), float(m.group(2))]
+            continue
+        m = re.match(r"\*HWMargins:\s*(.*)", line)
+        if m:
+            nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", m.group(1))]
+            out["hw"] = nums if len(nums) == 4 else None
+    return out
+
+
+def _pt_mm(pt: float) -> float:
+    return _mm(pt, "pt")
+
+
+def _from_ppd(caps: Capabilities, text: str) -> None:
+    """Sizes whose names carry no dimensions (DC03, DK-11201, EnvC5, RP80x297) get them from the PPD, and every
+    size its printable area: the margins a printer can't print in (a Brother QL leaves about 1.5 mm each side)."""
+    ppd = parse_ppd(text)
+    for name in list(caps.other_media):
+        dims = ppd["sizes"].get(name)
+        if not dims or not MEDIA_NAME.fullmatch(name):
+            continue
+        w, h = _pt_mm(dims[0]), _pt_mm(dims[1])
+        if not (w > 0 and h > 0):
+            continue
+        caps.other_media.remove(name)
+        caps.media.append(Media(name, w, h, False, 0.0, False, _label_for(w, h, False)))
+    for m in caps.media:
+        dims, area = ppd["sizes"].get(m.name), ppd["areas"].get(m.name)
+        if dims and area:
+            left, bottom, right, top = area[0], area[1], dims[0] - area[2], dims[1] - area[3]
+            if all(0 <= x < 72 for x in (left, bottom, right, top)):  # under an inch: a real margin, not a typo
+                caps.margins_mm[m.name] = [_pt_mm(left), _pt_mm(bottom), _pt_mm(right), _pt_mm(top)]
+    if ppd["custom_w"]:
+        caps.custom = True
+        caps.custom_w_mm = [_pt_mm(ppd["custom_w"][0]), _pt_mm(ppd["custom_w"][1])]
+    if ppd["hw"] and all(0 <= x < 72 for x in ppd["hw"]):
+        caps.custom_margins_mm = [_pt_mm(x) for x in ppd["hw"]]
+
+
+def margins_for(caps: Capabilities, media: str) -> list[float]:
+    """[left, bottom, right, top] mm a size can't be printed in, as the printer's PPD says ([] when it doesn't)."""
+    m = caps.find(media)
+    if m is None:
+        return []
+    if m.name in caps.margins_mm:
+        return caps.margins_mm[m.name]
+    return caps.custom_margins_mm if m.roll and caps.custom else []
+
+
+PPD_DIR = "/etc/cups/ppd"
+
+
+def read_ppd(queue: str) -> str:
+    """The queue's PPD, read only: the file CUPS keeps, else the copy CUPS serves on this computer
+    (http://localhost:631/printers/QUEUE.ppd, what cupsGetPPD reads). "" when neither can be read."""
+    if not valid_queue_name(queue):
+        return ""
+    try:
+        with open(os.path.join(PPD_DIR, f"{queue}.ppd"), "rb") as fh:
+            return fh.read(2_000_000).decode("utf-8", "replace")
+    except OSError:
+        pass
+    import http.client
+    try:
+        conn = http.client.HTTPConnection("localhost", 631, timeout=LIST_TIMEOUT)
+        try:
+            conn.request("GET", f"/printers/{queue}.ppd")
+            r = conn.getresponse()
+            return r.read(2_000_000).decode("utf-8", "replace") if r.status == 200 else ""
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException):
+        return ""
 
 
 _caps_cache: dict[str, Capabilities] = {}  # for this process only: a printer's sizes change when its roll does
@@ -408,7 +557,7 @@ def capabilities(queue: str, run=None, refresh: bool = False) -> Capabilities:
     r = (run or _run)(["lpoptions", "-p", queue, "-l"], LIST_TIMEOUT)
     if r.returncode != 0:
         raise SysPrintError(f"this computer has no printer named {queue} (Settings → Printers lists them)")
-    caps = parse_lpoptions(queue, _text(r))
+    caps = parse_lpoptions(queue, _text(r), read_ppd(queue))
     _caps_cache[queue] = caps
     return caps
 
@@ -478,8 +627,15 @@ def roll_media(width_mm: float, length_mm: float) -> str:
     return f"Custom.{n(width_mm)}x{n(length_mm)}mm"
 
 
-def lp_argv(queue: str, media: str, copies: int = 1, color: bool = False, gray_choice: str = "") -> list[str]:
-    """The lp command for one exact-size PDF on stdin: no scaling, the chosen media, gray unless color."""
+JOB_CANCEL_AFTER = 600  # s: CUPS cancels a job still not done by then, so a printer that's off doesn't print it
+                        # hours later with nobody there (Next Box can't cancel it, and never sends it again)
+
+
+def lp_argv(queue: str, media: str, copies: int = 1, color: bool = False, gray_choice: str = "",
+            resolution: tuple[str, str] | None = None) -> list[str]:
+    """The lp command for one exact-size PDF on stdin: no scaling, the chosen media, gray unless color, the
+    picture's own resolution (`resolution`: the PPD option and its choice) when it isn't the printer's default,
+    and a time limit on the job (JOB_CANCEL_AFTER)."""
     if not valid_queue_name(queue):
         raise SysPrintError(BAD_QUEUE)
     if not MEDIA_NAME.fullmatch(media or ""):
@@ -487,7 +643,10 @@ def lp_argv(queue: str, media: str, copies: int = 1, color: bool = False, gray_c
     if not 1 <= int(copies) <= 20:
         raise SysPrintError("copies is 1 to 20")
     argv = ["lp", "-d", queue, "-n", str(int(copies)), "-t", "Next Box",
-            "-o", f"media={media}", "-o", "print-scaling=none", "-o", "fit-to-page=false"]
+            "-o", f"media={media}", "-o", "print-scaling=none", "-o", "fit-to-page=false",
+            "-o", f"job-cancel-after={JOB_CANCEL_AFTER}"]
+    if resolution and all(MEDIA_NAME.fullmatch(x or "") for x in resolution):
+        argv += ["-o", f"{resolution[0]}={resolution[1]}"]
     if not color:
         argv += ["-o", "print-color-mode=monochrome"]
         if gray_choice and MEDIA_NAME.fullmatch(gray_choice):
@@ -495,19 +654,26 @@ def lp_argv(queue: str, media: str, copies: int = 1, color: bool = False, gray_c
     return argv + ["--"]  # the PDF comes on stdin
 
 
-def print_pdf(queue: str, pdf_bytes: bytes, media: str, copies: int = 1, color: bool = False, run=None) -> str:
+def print_pdf(queue: str, pdf_bytes: bytes, media: str, copies: int = 1, color: bool = False, run=None,
+              dpi: int = 0) -> str:
     """Hand one PDF to CUPS. Returns the job id ("Brother_QL-42"), or raises SysPrintError in plain words.
-    Only ever called from printer._send_raster: every real print goes through there."""
+    Only ever called from printer._send_raster: every real print goes through there. A job id means CUPS has
+    the job, not that it's on paper yet: a printer that's off gets it when it answers (within JOB_CANCEL_AFTER).
+    `dpi`: the picture's resolution, asked for when the printer's default is another one."""
     if not pdf_bytes.startswith(b"%PDF-"):
         raise SysPrintError("only a PDF goes to a system printer")
     run = run or _run
-    gray = ""
-    if not color:
-        try:
-            gray = capabilities(queue, run).gray_choice
-        except SysPrintError:
-            gray = ""  # print-color-mode=monochrome still asks for gray
-    r = run(lp_argv(queue, media, copies, color, gray), SEND_TIMEOUT, pdf_bytes)
+    gray, resolution = "", None
+    try:
+        caps = capabilities(queue, run)
+    except SysPrintError:
+        caps = None  # print-color-mode=monochrome still asks for gray
+    if caps is not None:
+        gray = "" if color else caps.gray_choice
+        choice = caps.resolution_choices.get(str(dpi))
+        if dpi and choice and caps.resolution_option and dpi != caps.default_resolution:
+            resolution = (caps.resolution_option, choice)
+    r = run(lp_argv(queue, media, copies, color, gray, resolution), SEND_TIMEOUT, pdf_bytes)
     if r.returncode != 0:
         why = _err(r).lower()
         if "not accepting" in why:
@@ -520,22 +686,25 @@ def print_pdf(queue: str, pdf_bytes: bytes, media: str, copies: int = 1, color: 
 
 
 # --- doctor ----------------------------------------------------------------------------------------
-def check(system_printers: list, run=None) -> list[tuple[str, str, str]]:
+def check(system_printers: list, run=None, needed: bool | None = None) -> list[tuple[str, str, str]]:
     """Doctor's lines about the system print service: [(level, line, fix)] with level ok/bad/note.
-    `system_printers`: the configured printers of the "system" kind."""
+    `system_printers`: the configured printers of the "system" kind. `needed`: a printer here prints through CUPS
+    (a system printer, or the older "cups" kind; default: any system printer). When none does, CUPS being missing,
+    stopped or off isn't a problem, and nothing is said about it."""
     run = run or _run
+    needed = bool(system_printers) if needed is None else needed
     try:
         queues = list_queues(run)
         running = scheduler_running(run)
     except NoCups:
-        if system_printers:
+        if needed:
             return [("bad", "the system print service (CUPS) isn't installed, and a printer here uses it",
                      "sudo apt install cups")]
         return []  # no CUPS and nothing that needs it: nothing to say (label printers print without it)
     except SysPrintError as exc:
-        return [("bad", str(exc).split(":")[0], "sudo systemctl start cups")]
-    if not running:
-        return [("bad", "the system print service (CUPS) isn't running", "sudo systemctl start cups")]
+        return [("bad", str(exc).split(":")[0], "sudo systemctl start cups")] if needed else []
+    if not running:  # stopped or turned off on purpose is fine when nothing here prints through it
+        return [("bad", "the system print service (CUPS) isn't running", "sudo systemctl start cups")] if needed else []
     out = [("ok", f"the system print service (CUPS) is running, with {len(queues)} printer(s) on this computer", "")]
     by_name = {q.name: q for q in queues}
     for p in system_printers:

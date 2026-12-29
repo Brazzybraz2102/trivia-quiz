@@ -105,6 +105,7 @@ class PrinterConfig:
     media_roll: bool = False
     style: str = ""                  # thermal, gray or color (STYLES)
     orientation: str = "portrait"    # landscape: the ticket runs along a sheet's long side
+    margins_mm: list = field(default_factory=list)  # [left, bottom, right, top] its media can't be printed in
 
     def public(self, admin: bool = False) -> dict:
         d = asdict(self)
@@ -240,15 +241,29 @@ def _mm_dots(mm: float, dpi: int) -> int:
     return max(1, round(mm * dpi / 25.4))
 
 
+def _margins(cfg: PrinterConfig) -> tuple[float, float, float, float]:
+    """(left, bottom, right, top) mm of a system printer's media that it can't print in (its PPD's printable
+    area), else none: a Brother QL prints 696 of a 62 mm roll's 732 dots."""
+    m = cfg.margins_mm if isinstance(cfg.margins_mm, list) and len(cfg.margins_mm) == 4 else [0, 0, 0, 0]
+    return tuple(float(x) for x in m)
+
+
+def printable_mm(cfg: PrinterConfig) -> tuple[float, float]:
+    """A system printer's printable width and length in mm (the length is 0 on a continuous roll)."""
+    left, bottom, right, top = _margins(cfg)
+    w = cfg.media_w_mm - left - right
+    return w, (cfg.media_h_mm - bottom - top) if cfg.media_h_mm else 0.0
+
+
 def drawing_width(cfg: PrinterConfig) -> int:
-    """How many dots wide a system printer's ticket is drawn: its media's width at its resolution (the long
-    side, landscape). Paper keeps the label width: Print on paper's layout lays it out on the page."""
+    """How many dots wide a system printer's ticket is drawn: its media's printable width at its resolution (the
+    long side, landscape). Paper keeps the label width: Print on paper's layout lays it out on the page."""
     from .render import WIDTH
     layout = media_layout(cfg)
     if layout == "paper":
         return WIDTH
-    side = cfg.media_h_mm if layout == "label" and cfg.orientation == "landscape" else cfg.media_w_mm
-    return _mm_dots(side, cfg.dpi)
+    w, h = printable_mm(cfg)
+    return _mm_dots(h if layout == "label" and cfg.orientation == "landscape" else w, cfg.dpi)
 
 
 def label_size(cfg: PrinterConfig) -> tuple[int, int, bool] | None:
@@ -259,7 +274,8 @@ def label_size(cfg: PrinterConfig) -> tuple[int, int, bool] | None:
         w, h = spec.dots_printable
         return w, h, spec.form_factor == FormFactor.ROUND_DIE_CUT
     if media_layout(cfg) == "label":
-        w, h = _mm_dots(cfg.media_w_mm, cfg.dpi), _mm_dots(cfg.media_h_mm, cfg.dpi)
+        w_mm, h_mm = printable_mm(cfg)
+        w, h = _mm_dots(w_mm, cfg.dpi), _mm_dots(h_mm, cfg.dpi)
         return (h, w, False) if cfg.orientation == "landscape" else (w, h, False)
     return None
 
@@ -474,6 +490,14 @@ def exact_pdf(parts: Image.Image | list[Image.Image], cfg: PrinterConfig) -> byt
         pages, dpi = images, cfg.dpi
     if landscape:
         pages = [p.rotate(90, expand=True) for p in pages]
+    left, _, _, top = _margins(cfg)
+    if layout != "paper" and (left or top):  # inside the printer's own margins: nothing drawn is clipped
+        def inset(p: Image.Image) -> Image.Image:
+            full = Image.new(p.mode, (round(w_mm * dpi / 25.4),
+                                      round(h_mm * dpi / 25.4) if layout != "roll" else p.height), "white")
+            full.paste(p, (round(left * dpi / 25.4), round(top * dpi / 25.4) if layout != "roll" else 0))
+            return full
+        pages = [inset(p) for p in pages]
     return paper.exact_pdf([(p, (w_mm, h_mm if layout != "roll" else p.height * 25.4 / dpi)) for p in pages], dpi)
 
 
@@ -486,14 +510,17 @@ def _system_media(img: Image.Image, cfg: PrinterConfig) -> str:
         custom = sysprint.capabilities(cfg.queue or cfg.address).custom
     except sysprint.SysPrintError:
         custom = True
-    return sysprint.roll_media(cfg.media_w_mm, img.height * 25.4 / cfg.dpi) if custom or not cfg.media else cfg.media
+    offered = cfg.media.startswith(sysprint.CUSTOM_ROLL.split("{")[0])  # a roll offered from a custom range
+    return (sysprint.roll_media(cfg.media_w_mm, img.height * 25.4 / cfg.dpi) if custom or offered or not cfg.media
+            else cfg.media)
 
 
 def _send_system(img: Image.Image | list[Image.Image], cfg: PrinterConfig) -> None:
     from . import sysprint
     pdf = exact_pdf(img, cfg)
     first = img[0] if isinstance(img, list) else img
-    sysprint.print_pdf(cfg.queue or cfg.address, pdf, _system_media(first, cfg), color=cfg.style == "color")
+    sysprint.print_pdf(cfg.queue or cfg.address, pdf, _system_media(first, cfg), color=cfg.style == "color",
+                       dpi=cfg.dpi)
 
 
 def _send_raster(img: Image.Image | list[Image.Image], target) -> None:

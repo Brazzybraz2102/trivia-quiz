@@ -132,6 +132,13 @@ def _validate_system(data: dict, name: str, restricted: bool, check_queue: bool)
     except (TypeError, ValueError) as exc:
         raise PrinterError("the media size and dpi must be numbers") from exc
     roll = bool(data.get("media_roll"))
+    margins = data.get("margins_mm") or []
+    try:
+        margins = [round(float(x), 2) for x in margins] if isinstance(margins, list) and len(margins) == 4 else []
+    except (TypeError, ValueError):
+        margins = []
+    if any(not 0 <= x <= 25.4 for x in margins):
+        margins = []
     caps = None
     if check_queue:
         try:
@@ -149,8 +156,9 @@ def _validate_system(data: dict, name: str, restricted: bool, check_queue: bool)
         if picked is None:
             raise PrinterError(f"{queue} doesn't list that media size: pick one of the sizes it gives")
         media, w_mm, h_mm, roll = picked.name, picked.width_mm, picked.height_mm, picked.roll
+        margins = sysprint.margins_for(caps, media)
         if not data.get("dpi") and caps.default_resolution in SYSTEM_DPI:
-            dpi = caps.default_resolution
+            dpi = caps.default_resolution  # the printer's own: CUPS would resample any other (smeared dots)
     if not media:
         raise PrinterError("pick the media size from the list the printer gives")
     if not 10 <= w_mm <= 330 or not (roll or 10 <= h_mm <= 1200):
@@ -161,7 +169,9 @@ def _validate_system(data: dict, name: str, restricted: bool, check_queue: bool)
         raise PrinterError(f"the resolution is one of {', '.join(map(str, SYSTEM_DPI))} dpi")
     cfg = PrinterConfig(id=data.get("id") or secrets.token_hex(3), name=name, driver="system", address=queue,
                         width_px=0, dpi=dpi, queue=queue, media=media, media_w_mm=round(w_mm, 2),
-                        media_h_mm=round(h_mm, 2), media_roll=roll)
+                        media_h_mm=round(h_mm, 2), media_roll=roll, margins_mm=margins)
+    if margins and (w_mm - margins[0] - margins[2] < 10 or (not roll and h_mm - margins[1] - margins[3] < 10)):
+        cfg.margins_mm = []  # margins that leave (next to) nothing: not believed
     style = str(data.get("style") or "").strip()
     if not style:  # a printer with only black that takes labels is a thermal printer; one with ink keeps its grays
         color = bool(caps and caps.color)
@@ -325,6 +335,8 @@ class Printers:
         if merged.get("driver") == "system" and "queue" not in data and "address" in data:
             merged["queue"] = data["address"]  # the Advanced form types the queue's name as the address
         changed = any(merged.get(k) != getattr(current, k) for k in ("driver", "queue", "media"))
+        if merged.get("driver") == "system" and changed and not data.get("dpi"):
+            merged.pop("dpi", None)  # another printer or media: its own resolution, not the old one's
         cfg = validate(merged, restricted=restricted, check_queue=merged.get("driver") == "system" and changed)
         with self.db.begin() as conn:
             conn.execute(update(db.printers).where(and_(db.printers.c.id == pid,

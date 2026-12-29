@@ -236,7 +236,8 @@ network usually appears in Ubuntu's Settings → Printers by itself), runs vendo
 PDF for the printer. The other drivers stay as they are, as the advanced path.
 - **What's there:** `sysprint.list_queues()` reads `lpstat -e` and `lpstat -p -v -a` (plain argv, never a shell,
   `LC_ALL=C`, time limits): each queue's name, how CUPS reaches it (`ipp`, `ipps`, `dnssd`, `usb` or `other`; the
-  device address without any `user:password`, query or fragment), whether it's taking jobs, and the default.
+  device address without any `user:password`, query or fragment: unquoted first, and with an `@` anywhere after the
+  scheme only the scheme and the host after the last `@`, as smbspool and wrapper backends read it), whether it's taking jobs, and the default.
   `sysprint.addable()` lists printers CUPS can see with no queue yet (`driverless`, else `lpinfo --include-schemes
   dnssd -v`) with the one command that adds one (`lpadmin -p NAME -E -v URI -m everywhere`). Next Box never runs
   it: adding a queue is a one-time step the person does (Settings → Printers, the CUPS web page, or the command).
@@ -244,8 +245,13 @@ PDF for the printer. The other drivers stay as they are, as the advanced path.
   size in mm, roll or sheet, the default), whether it takes any size (`Custom.WIDTHxHEIGHT`, an IPP roll's
   `roll_max_…`), color or gray only (and the `ColorModel` choice for gray), resolutions and media types. Size names
   read: PWG (`na_letter_8.5x11in`, `iso_a4_210x297mm`, `oe_62x100mm`, `roll_max_62x1000mm`), CUPS/PPD (`Letter`,
-  `A4`, `62x100mm`, `62x29` in mm, `4x6` in inches, `w175h288` in points, `Custom.62x100mm`). Cached per queue for
-  the life of the process only.
+  `A4`, `62x100mm`, `62x29` in mm, `4x6` in inches, `w175h288` in points, `Custom.62x100mm`; `B5` is JIS B5, `ISOB5`
+  ISO). The queue's PPD (`sysprint.read_ppd`, read only: `/etc/cups/ppd/QUEUE.ppd`, else the copy CUPS serves at
+  `localhost:631/printers/QUEUE.ppd`) adds what lpoptions leaves out: the dimensions of names without them (`DC03`,
+  `*PaperDimension`), each size's margins (`*ImageableArea`, `*HWMargins`) and the custom size range. CUPS turns an
+  IPP roll into a custom range only, so a printer that takes any size but lists no roll is offered one
+  (`roll_custom_62mm`: as wide as its widest custom size, or as each label it lists; lp gets `Custom.WxLmm`).
+  Cached per queue for the life of the process only.
 - **The profile** (in the printer's `config`, DATABASE.md): `queue` (`address` holds the same name), `media` (the CUPS
   name), `media_w_mm`, `media_h_mm` (0 = a continuous roll), `media_roll`, `style` (`thermal`: black dots; `gray`;
   `color`) and `orientation` (`portrait`, or `landscape` along a sheet's or label's long side; never on a roll).
@@ -253,8 +259,9 @@ PDF for the printer. The other drivers stay as they are, as the advanced path.
   it's added or its queue or media changes, only a queue `list_queues()` has and a media its printer lists; the sizes
   and the default resolution come from CUPS, never typed. The style defaults to color for a color printer, thermal
   for labels on a black-only one, gray for paper. Only Home (or staff): it lives on the Next Box computer itself.
-  The dots a ticket is drawn at (`width_px`) are worked out from the media: its width at the printer's resolution
-  (300 dpi by default), or 696 for paper.
+  The dots a ticket is drawn at (`width_px`) are worked out from the media: its printable width (`margins_mm`, from
+  the PPD) at the printer's resolution (the printer's default; another queue or media takes the new one's), or 696
+  for paper. The PDF keeps the page's full size, with the picture inset by the margins.
 - **The exact-size PDF** (`printer.exact_pdf`, written by `paper.exact_pdf`): every page exactly the media's size,
   the picture placed at the printer's real resolution from the top left, nothing scaled, no margin on labels, kept
   lossless (Flate; 1-bit stays 1-bit). A continuous roll: the media's width by the ticket's own length (62 mm × the
@@ -265,15 +272,20 @@ PDF for the printer. The other drivers stay as they are, as the advanced path.
   wide gray areas such as a photo sharpened a little and dithered), gray keeps the grays, color the colors. Every
   other driver keeps its plain 1-bit threshold.
 - **Two ways it reaches paper:** (1) Next Box → `printer._send_raster` → `sysprint.print_pdf(queue, pdf, media)`:
-  `lp -d QUEUE -n 1 -o media=… -o print-scaling=none -o fit-to-page=false` (plus `print-color-mode=monochrome` and
-  the gray `ColorModel` unless the style is color), the PDF on stdin, a time limit, the job id back or a plain-words
-  error. Off a roll that takes any length, the media is that label's own size (`Custom.62x87.3mm`). `print_pdf` is
+  `lp -d QUEUE -n 1 -o media=… -o print-scaling=none -o fit-to-page=false -o job-cancel-after=600` (plus
+  `print-color-mode=monochrome` and the gray `ColorModel` unless the style is color, and the PPD's `Resolution`
+  choice when the profile's dpi isn't the printer's default), the PDF on stdin, a time limit, the job id back or a
+  plain-words error. A job id means CUPS has the job, not that it's on paper: the ticket's note says "Sent to this
+  computer's print queue", and a printer that's off gets it only until CUPS cancels it (`sysprint.JOB_CANCEL_AFTER`).
+  An lp that runs out of time may already have handed it over (`sysprint.MaybeSent`): the note says to look at the
+  queue before printing again. Off a roll that takes any length, the media is that label's own size (`Custom.62x87.3mm`). `print_pdf` is
   only called from `_send_raster` (a test checks), only after the person's confirmed print, never retried.
   (2) The person's own device: `GET /printed/{id}/pdf?fit=label` (§21), for a phone's print dialog (AirPrint,
   Mopria) straight to the label printer. Hosted has only this one.
 - **Doctor** (home only) says whether CUPS is running and how many printers it has, and flags a system printer whose
   queue is gone (add it again in Settings → Printers) or isn't taking jobs (`sudo cupsenable Q && sudo cupsaccept Q`).
-  No CUPS at all: a problem (`sudo apt install cups`) only when a system printer needs it, else no line.
+  No CUPS at all, or CUPS stopped: a problem (`sudo apt install cups`, `sudo systemctl start cups`) only when a
+  printer needs it (a system printer or the older `cups` kind), else no line.
 - **CLI**, read only: `nextbox printers system` (queues, their sizes, and what can be added), `nextbox printers system
   --caps QUEUE` (the parsed capabilities; `--json` for both). A test print stays the confirmed Admin → Printers path.
 - **The screens** (Set up a printer, below, step 1's first choice): `GET /admin/printers/system` (`?refresh=1` for
@@ -288,8 +300,9 @@ PDF for the printer. The other drivers stay as they are, as the advanced path.
   continuous roll, a one-size label, then Letter or A4; `suggest_style`: color for a color printer, else thermal
   for labels and gray for paper (what `printers.validate` picks when no style is given).
 - Tests never run `lp`, `lpstat`, `lpoptions`, `lpadmin`, `lpinfo`, `ipptool` or `driverless`: conftest's
-  `no_real_print_commands` fails any test that starts one (a stand-in script in the test's temp folder may run), and
-  `no_real_cups` makes every test's computer one without CUPS unless it gives sysprint stand-in answers.
+  `no_real_print_commands` fails any test that starts one (subprocess with shell=True or executable=, os.system,
+  os.posix_spawn(p), behind env, nice or sh -c; a stand-in script in the test's temp folder may run), and
+  `no_real_cups` makes every test's computer one without CUPS (and no PPD) unless it gives sysprint stand-in answers.
 
 **Printer list:** the `printers` table, managed by admins. Each printer has a name, driver, address,
 width and dpi, plus the **label color loaded** and ink. Addresses must be one of:

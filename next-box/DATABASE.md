@@ -240,9 +240,10 @@ SELECT id, json_extract(config, '$.name') AS name, json_extract(config, '$.stock
 </details>
 
 **New in 2.6.0: a system printer's profile.** A printer of the `system` kind (a printer set up on this computer,
-SPEC §14) keeps seven more keys in `printers.config`: `queue` (its name on this computer), `media` (the size as
+SPEC §14) keeps eight more keys in `printers.config`: `queue` (its name on this computer), `media` (the size as
 CUPS names it, like `oe_62x100mm` or `Letter`), `media_w_mm`, `media_h_mm` (0 for a continuous roll), `media_roll`,
-`style` (`thermal`, `gray` or `color`) and `orientation`. They live in the JSON, so the table itself didn't change:
+`style` (`thermal`, `gray` or `color`), `orientation` and `margins_mm` (`[left, bottom, right, top]` the printer
+can't print in, from its PPD; `[]` when it doesn't say). They live in the JSON, so the table itself didn't change:
 no new column, nothing to migrate, and a row saved by an older version simply doesn't have them (Next Box fills in
 the defaults when it reads it).
 
