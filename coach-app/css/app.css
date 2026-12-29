@@ -44,7 +44,7 @@ main{padding:28px clamp(16px,3vw,44px) 72px;width:100%;max-width:1320px;outline:
 .pitch{position:relative;aspect-ratio:68/80;background:repeating-linear-gradient(var(--grass) 0 10%,#358752 10% 20%);border-radius:4px;color:#fff;width:100%;max-width:560px;justify-self:end}
 .pitch svg{position:absolute;inset:0;width:100%;height:100%}.pitch g{fill:none;stroke:#ffffffa6;stroke-width:.4}
 .spot{position:absolute;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;justify-content:flex-start;width:25%;padding:0;line-height:1.15;text-align:center;font-size:14px;gap:2px}
-.spot small{color:#fff;font-size:13px;font-weight:400}.spot b{font-weight:600}
+.spot small{white-space:nowrap;color:#fff;font-size:13px;font-weight:400}.spot b{font-weight:600}
 button.spot:hover .shirt{outline:3px solid #fff}
 .shirt{width:46px;height:44px;display:grid;place-items:center;background:var(--bib);color:var(--dk);font:700 23px/1 var(--head);clip-path:polygon(28% 0,40% 8%,60% 8%,72% 0,100% 20%,88% 44%,78% 38%,78% 100%,22% 100%,22% 38%,12% 44%,0 20%);padding-top:6px}
 .shirt.warn{background:#ff9f43}.shirt.bad{background:#d8cbdc;text-decoration:line-through}.shirt.none{background:#ffffff80}
@@ -60,7 +60,7 @@ table{width:100%;border-collapse:collapse;margin-bottom:12px}th{text-align:left;
 .score{display:flex;align-items:center;gap:10px;padding:3px 0}.score span{width:45%}.score i{height:14px;background:var(--act)}.season{margin-bottom:36px}.season .figure{display:inline-block;min-width:110px}
 .brief{display:none}.num{font:700 24px/1 var(--head)}.st{width:128px;font-weight:600}.pct{width:84px;margin-right:6px}
 .days{display:grid;gap:24px}.days section{display:grid;grid-template-columns:150px minmax(0,1fr);gap:20px}.days h2{padding-top:12px}.days .rows{margin:0}.today h2{color:var(--act)}.match{background:var(--panel);box-shadow:-12px 0 0 var(--panel),12px 0 0 var(--panel)}
-.board{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:36px;align-items:start}.board .pitch{max-width:none;justify-self:stretch}.board h2+*{margin-bottom:24px}
+.board{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:36px;align-items:start}.board .pitch{max-width:none;justify-self:stretch}.setp{margin-bottom:22px}.setp small{margin-top:6px}.board h2+*{margin-bottom:24px}
 .plan .head{margin-bottom:8px}.figure{font:700 38px/1 var(--head)}
 .blocks{list-style:none;padding:0;margin:16px 0;display:grid;gap:4px}.blocks li{display:grid;grid-template-columns:84px minmax(0,1fr) auto;gap:16px;align-items:center;background:var(--panel)}.blocks .btns{padding-right:10px}
 .min{background:var(--kit);color:#fff;min-height:var(--h);height:100%;display:grid;place-content:center;text-align:center;font-size:14px;line-height:1.1}.min b{font:700 28px/1 var(--head)}
@@ -86,4 +86,4 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 32px)}di
 .kan{grid-template-columns:repeat(6,72vw)}.kan section{min-height:0}.levels{grid-template-columns:1fr}.levels section{border-left:0}.levels section+section{border-top:1px solid var(--line)}.blocks li{grid-template-columns:64px minmax(0,1fr)}.blocks .btns{grid-column:2;padding:0 0 10px}
 .stack thead{display:none}.stack tr{display:grid;padding:10px 0;border-top:1px solid var(--line)}.stack td{display:flow-root;border:0;padding:3px 0 3px 7.5em}.stack td::before{content:attr(data-l);float:left;width:7em;margin-left:-7.5em;color:var(--soft)}.stack td:empty{display:none}}
 @media(max-width:700px){.squad tr{grid-template-columns:38px minmax(0,1fr) 128px;gap:0 8px;align-items:start}.squad td{padding:0}.squad td::before,.squad td:nth-child(3),.squad td:nth-child(4),.squad td:nth-child(n+6){display:none}.squad .num{padding-top:4px}.squad .brief{display:block}}
-@media(max-width:480px){#who{display:none}.brand{margin-right:auto!important}.fields{grid-template-columns:1fr}.pitch .shirt{width:38px;height:37px;font-size:19px}.spot{font-size:13px}}
+@media(max-width:480px){.then{display:none}#who{display:none}.brand{margin-right:auto!important}.fields{grid-template-columns:1fr}.pitch .shirt{width:38px;height:37px;font-size:19px}.spot{font-size:13px}}

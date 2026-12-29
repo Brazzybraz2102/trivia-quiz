@@ -70,10 +70,17 @@ export const classNeeds = (players, recruits, grad) => POS.map(pos => {
 });
 
 // Position name, x and y in percent; the team attacks up the board.
+const FOUR = [['GK', 50, 90], ['LB', 13, 69], ['LCB', 37, 73], ['RCB', 63, 73], ['RB', 87, 69]];
+const THREE = [['GK', 50, 90], ['LCB', 22, 72], ['CB', 50, 74], ['RCB', 78, 72]];
 export const SHAPES = {
-  '4-3-3': [['GK', 50, 90], ['LB', 13, 69], ['LCB', 37, 73], ['RCB', 63, 73], ['RB', 87, 69], ['DM', 50, 54], ['LCM', 27, 43], ['RCM', 73, 43], ['LW', 15, 20], ['ST', 50, 13], ['RW', 85, 20]],
-  '4-2-3-1': [['GK', 50, 90], ['LB', 13, 69], ['LCB', 37, 73], ['RCB', 63, 73], ['RB', 87, 69], ['DM', 34, 53], ['DM', 66, 53], ['AM', 50, 34], ['LW', 15, 29], ['ST', 50, 12], ['RW', 85, 29]],
-  '3-5-2': [['GK', 50, 90], ['LCB', 22, 72], ['CB', 50, 74], ['RCB', 78, 72], ['RWB', 88, 46], ['DM', 50, 54], ['LCM', 31, 39], ['RCM', 69, 39], ['LWB', 12, 46], ['ST', 35, 14], ['ST', 65, 14]],
+  '4-1-3-2': [...FOUR, ['DM', 50, 56], ['LM', 17, 38], ['CM', 50, 36], ['RM', 83, 38], ['ST', 35, 14], ['ST', 65, 14]],
+  '4-3-3': [...FOUR, ['DM', 50, 54], ['LCM', 27, 43], ['RCM', 73, 43], ['LW', 15, 20], ['ST', 50, 13], ['RW', 85, 20]],
+  '4-4-2': [...FOUR, ['LM', 14, 42], ['LCM', 37, 47], ['RCM', 63, 47], ['RM', 86, 42], ['ST', 35, 14], ['ST', 65, 14]],
+  '4-2-3-1': [...FOUR, ['DM', 34, 53], ['DM', 66, 53], ['AM', 50, 34], ['LW', 15, 29], ['ST', 50, 12], ['RW', 85, 29]],
+  '4-1-4-1': [...FOUR, ['DM', 50, 56], ['LM', 14, 33], ['LCM', 37, 38], ['RCM', 63, 38], ['RM', 86, 33], ['ST', 50, 13]],
+  '3-5-2': [...THREE, ['RWB', 88, 46], ['DM', 50, 54], ['LCM', 31, 39], ['RCM', 69, 39], ['LWB', 12, 46], ['ST', 35, 14], ['ST', 65, 14]],
+  '3-4-3': [...THREE, ['LM', 13, 45], ['LCM', 37, 49], ['RCM', 63, 49], ['RM', 87, 45], ['LW', 18, 20], ['ST', 50, 13], ['RW', 82, 20]],
+  '5-3-2': [['GK', 50, 90], ['LWB', 12, 60], ['LCB', 30, 72], ['CB', 50, 75], ['RCB', 70, 72], ['RWB', 88, 60], ['DM', 50, 50], ['LCM', 27, 37], ['RCM', 73, 37], ['ST', 35, 14], ['ST', 65, 14]],
 };
 export const slots = s => s.lineup.slots[s.lineup.shape];
 
@@ -84,9 +91,37 @@ export function assign(s, slot, depth, id) {
   if (id) all[slot] = all[slot].map(x => (x === id ? '' : x));
   all[slot][depth] = id;
 }
+const line = pos => (pos === 'GK' ? ['GK'] : /WB$/.test(pos) ? ['DEF', 'MID'] : /B$/.test(pos) ? ['DEF'] : /M$/.test(pos) ? ['MID'] : ['FWD']);
+/** Which old spot fills each new spot: least total movement, preferring a line each starter plays. Tries every pairing. */
+function refit(from, to, starters) {
+  const cost = (n, o) => {
+    const p = starters[o], fits = !p || line(to[n][0]).some(l => l === p.pos || l === p.also);
+    const keeper = (from[o][0] === 'GK') !== (to[n][0] === 'GK');
+    return (from[o][1] - to[n][1]) ** 2 + (from[o][2] - to[n][2]) ** 2 + (fits ? 0 : 3000) + (keeper ? 1e6 : 0);
+  };
+  // best[used] is the cheapest way to fill the first spots using that set of old spots.
+  let best = new Map([[0, { c: 0, pick: [] }]]);
+  for (let n = 0; n < to.length; n++) {
+    const next = new Map();
+    for (const [used, { c, pick }] of best) for (let o = 0; o < from.length; o++) {
+      if (used & (1 << o)) continue;
+      const key = used | (1 << o), total = c + cost(n, o);
+      if (!next.has(key) || total < next.get(key).c) next.set(key, { c: total, pick: [...pick, o] });
+    }
+    best = next;
+  }
+  return [...best.values()][0].pick;
+}
+/** Switch formation. The first time, players move to the nearest spot that suits them; after that each formation keeps its own eleven. */
 export function setShape(s, shape) {
-  s.lineup.slots[shape] ??= structuredClone(slots(s));
+  const from = slots(s);
+  s.lineup.slots[shape] ??= refit(SHAPES[s.lineup.shape], SHAPES[shape], from.map(x => s.players.find(p => p.id === x[0]))).map(o => [...from[o]]);
   s.lineup.shape = shape;
+}
+/** Give a save from before primary formations the program's primary, keeping its players. */
+export function withPrimary(s, primary) {
+  if (!SHAPES[s.lineup.primary]) { setShape(s, primary); s.lineup.primary = primary; }
+  return s;
 }
 
 export function removePlayer(s, id) {

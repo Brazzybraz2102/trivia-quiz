@@ -52,7 +52,8 @@ const LEVELS = ['local', 'club', 'college', 'd1'];
   assert.match(await text(), /of 25 there/);
   await nav('lineup'); await act('shape', '3-5-2'); await p.click('.spot >> nth=9'); await p.selectOption('#f-a', 'p17'); await submit();
   assert((await p.innerText('.spot >> nth=9')).includes('Haddad'));
-  assert.match(await p.innerText('.spot >> nth=9'), /then #9/); // promoted backup swaps with the starter
+  assert.match(await p.innerText('.spot >> nth=9'), /, (then )?#9/); // promoted backup swaps with the starter
+  await act('primary'); await nav('home'); assert.equal(await p.locator('.spot').count(), 11); assert((await p.innerText('.spot >> nth=9')).includes('Haddad'));
   await nav('practice'); await act('block', 'Add block'); await p.fill('#f-name', 'Cool down'); await submit(); assert.match(await text(), /15 over|10 over/);
   await nav('gear'); await act('gear-out'); await submit(); assert.match(await text(), /8 of 12|9 of 12/);
 

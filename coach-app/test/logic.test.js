@@ -63,6 +63,47 @@ test('new formation carries the eleven over and the old one is kept', () => {
   assert.deepEqual(L.slots(s).map(x => x[0]), before);
 });
 
+test('every formation has eleven spots, one keeper, on the field and apart', () => {
+  assert.ok(L.SHAPES['4-1-3-2']);
+  for (const [name, spots] of Object.entries(L.SHAPES)) {
+    assert.equal(spots.length, 11, name); assert.equal(spots.filter(x => x[0] === 'GK').length, 1, name);
+    assert.equal(name.split('-').reduce((n, x) => n + +x, 0), 10, name);
+    spots.forEach(([, x, y], i) => { assert.ok(x >= 12 && x <= 88 && y >= 12 && y <= 90, name);
+      spots.slice(i + 1).forEach(([, a, b]) => assert.ok(Math.abs(a - x) >= 19 || Math.abs(b - y) >= 11, `${name}: ${x},${y} and ${a},${b}`)); });
+  }
+});
+
+test('changing formation keeps the keeper, moves nobody across the field and plays people in their line', () => {
+  const lines = { ST: 'FWD', LW: 'FWD', RW: 'FWD', LCB: 'DEF', RCB: 'DEF', CB: 'DEF', GK: 'GK' };
+  for (const shape of Object.keys(L.SHAPES)) {
+    const s = seed(), spot = () => new Map(L.slots(s).map((x, i) => [x[0], L.SHAPES[s.lineup.shape][i]]));
+    const was = spot(); L.setShape(s, shape); const now = spot();
+    assert.equal(now.size, 11, shape);
+    for (const [id, [pos, x]] of now) {
+      assert.ok(Math.abs(x - was.get(id)[1]) <= 50, `${shape}: ${id} crossed the field`);
+      const p = s.players.find(q => q.id === id);
+      if (pos === 'GK' || pos === 'ST') assert.equal(p.pos, lines[pos], `${shape}: ${pos}`);
+    }
+  }
+});
+
+test('a second listed position counts when changing formation', () => {
+  const s = seed(); L.setShape(s, '4-1-3-2');
+  const lm = L.slots(s)[6][0]; s.players.forEach(p => { p.pos = 'MID'; p.also = ''; });
+  L.slots(s).forEach(([id], i) => { s.players.find(p => p.id === id).pos = i === 0 ? 'GK' : i < 5 ? 'DEF' : i < 9 ? 'MID' : 'FWD'; });
+  s.players.find(p => p.id === lm).also = 'FWD';
+  delete s.lineup.slots['3-4-3']; L.setShape(s, '3-4-3');
+  assert.ok(L.slots(s).slice(8).some(x => x[0] === lm));
+});
+
+test('an older save moves to the program\u2019s primary formation with its edits', () => {
+  const old = seed(); delete old.lineup.primary; const eleven = L.slots(old).map(x => x[0]).sort();
+  const s = L.withPrimary(old, '4-1-3-2');
+  assert.equal(s.lineup.shape, '4-1-3-2'); assert.equal(s.lineup.primary, '4-1-3-2');
+  assert.deepEqual(L.slots(s).map(x => x[0]).sort(), eleven);
+  s.lineup.shape = '4-3-3'; assert.equal(L.withPrimary(s, '4-4-2').lineup.shape, '4-3-3');
+});
+
 test('removing a player leaves no reference behind', () => {
   const s = seed(); const id = L.slots(s)[0][0];
   s.gear[0].holder = id; s.trips[0].party.push(id);

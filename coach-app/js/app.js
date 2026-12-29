@@ -73,6 +73,7 @@ function logForm(rid) {
 const ACT = {
   pos: pick('pos'), past: pick('past'), type: pick('type'), 'gear-f': pick('gear'), rpos: pick('rpos'), grad: pick('grad'), ctype: pick('ctype'), fb: pick('fb'), 'pick-plan': pick('plan'), 'pick-opp': pick('opp'),
   level: id => setLevel(id),
+  primary: () => commit(() => { s.lineup.primary = s.lineup.shape; }, `${s.lineup.shape} is now your primary`),
   shape: id => commit(() => L.setShape(s, id)),
 
   player: id => edit('players', id, { noun: 'player', blank: { status: 'Available', year: 'Fr', pos: 'MID', foot: 'Right', aid: 0, back: '', note: '' }, remove: x => L.removePlayer(s, x),

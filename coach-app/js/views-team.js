@@ -8,12 +8,12 @@ const place = p => (p.also ? `${p.pos}, ${p.also}` : p.pos);
 const statusCls = { Available: 'ok', Limited: 'warn', Out: 'bad' };
 
 function pitch(s, editable) {
-  const shape = L.SHAPES[s.lineup.shape], all = L.slots(s);
+  const name = editable ? s.lineup.shape : s.lineup.primary, shape = L.SHAPES[name], all = s.lineup.slots[name];
   return html`<div class="pitch" ${editable ? '' : html`aria-label="Starting eleven"`}>
     <svg viewBox="0 0 68 88" preserveAspectRatio="none" aria-hidden="true"><g><rect x="2" y="2" width="64" height="84"/><path d="M2 44H66M14 2V15H54V2M24 2V7H44V2M14 86V73H54V86M24 86V81H44V86"/><circle cx="34" cy="44" r="8"/></g></svg>
     ${shape.map(([pos, x, y], i) => {
       const a = player(s, all[i][0]), b = player(s, all[i][1]);
-      const body = html`<span class="shirt ${a ? statusCls[a.status] : 'none'}">${a ? a.num : '+'}</span><b>${a ? last(a, s) : pos}</b>${editable ? html`<small>${pos}${b ? `, then #${b.num}` : ''}</small>` : ''}`;
+      const body = html`<span class="shirt ${a ? statusCls[a.status] : 'none'}">${a ? a.num : '+'}</span><b>${a ? last(a, s) : pos}</b>${editable ? html`<small>${pos}${b ? html`, <span class="then">then </span>#${b.num}` : ''}</small>` : ''}`;
       return html`<${html`${editable ? 'button' : 'div'}`} class="spot" style="left:${x}%;top:${y}%" ${editable ? html`type="button" data-act="slot" data-id="${i}" aria-label="${pos}: ${a ? a.name : 'empty'}"` : ''}>${body}</${html`${editable ? 'button' : 'div'}`}>`;
     })}</div>`;
 }
@@ -79,8 +79,9 @@ export function lineup(s) {
   const issues = L.slots(s).map((x, i) => [L.SHAPES[s.lineup.shape][i][0], player(s, x[0]), player(s, x[1])]);
   const gaps = issues.filter(([, a, b]) => !a || a.status === 'Out' || !b || b.status === 'Out');
   const rest = s.players.filter(p => !used.has(p.id));
-  return html`${head('Lineup', 'Tap a position to choose the starter and the backup.', chips(Object.keys(L.SHAPES).map(k => [k, k]), s.lineup.shape, 'shape'))}
+  return html`${head('Lineup', 'Tap a position to choose the starter and the backup. Each formation keeps its own eleven.', chips(Object.keys(L.SHAPES).sort((a, b) => (b === s.lineup.primary) - (a === s.lineup.primary)).map(k => [k, k === s.lineup.primary ? `${k}, primary` : k]), s.lineup.shape, 'shape'))}
   <div class="board">${pitch(s, true)}<div>
+    ${s.lineup.shape !== s.lineup.primary ? html`<div class="setp">${btn(`Make ${s.lineup.shape} our primary`, 'primary', '', 'ghost')}<small>Your primary shows on the Today screen.</small></div>` : ''}
     <h2>Needs a decision</h2>${gaps.length ? html`<ul class="rows">${gaps.map(([pos, a, b]) => html`<li><b class="pos">${pos}</b><div>${!a ? 'No starter' : a.status === 'Out' ? `${a.name} is out` : !b ? `No backup for ${a.name}` : `Backup ${b.name} is out`}</div></li>`)}</ul>` : html`<p class="quiet">Every position has an available starter and backup.</p>`}
     <h2>Bench</h2><div class="kit left">${rest.map(p => html`<div class="${depth.has(p.id) ? '' : 'dim'}"><span class="shirt ${statusCls[p.status]}">${p.num}</span><small>${last(p, s)}</small></div>`)}</div><p class="quiet">Faded shirts aren\u2019t in the depth chart yet.</p></div></div>`;
 }
