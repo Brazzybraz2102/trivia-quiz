@@ -33,7 +33,7 @@ const rel = Object.fromEntries(Object.entries(SHAPES).map(([k, v]) => [k, v.map(
 export function tokens(play) {
   const out = [];
   for (const side of ['att', 'def']) (rel[play[side].shape] || []).forEach((r, i) => out.push({ id: side[0] + i, side, pos: r.pos, slot: i, r }));
-  for (const e of play.extra) out.push({ id: e.id, side: e.side, pos: e.gk ? 'GK' : '', n: e.n, base: [e.x, e.y], gk: e.gk });
+  for (const e of play.extra) out.push({ id: e.id, side: e.side, pos: e.gk ? 'GK' : '', n: e.n, base: [e.x, e.y], gk: e.gk, team: e.team, pid: e.pid });
   return out.filter(t => !play.off.includes(t.id));
 }
 
@@ -261,4 +261,3 @@ export const STARTS = {
     gear: [{ id: 'g1', kind: 'zone', x: 26, y: 20, w: 16, h: 16 }, { id: 'g2', kind: 'cone', x: 26, y: 20 }, { id: 'g3', kind: 'cone', x: 42, y: 20 }, { id: 'g4', kind: 'cone', x: 26, y: 36 }, { id: 'g5', kind: 'cone', x: 42, y: 36 }],
     frames: [{ ball: { h: 'ax0' } }, { ball: { h: 'ax1' } }, { ball: { h: 'ax2' }, note: 'Open up to see both sides.' }, { ball: { h: 'ax0' }, note: 'Split the two defenders.' }, { ball: { h: 'ax3' } }] }) },
 };
-export const samplePlays = () => ['press', 'overlap', 'corner', 'rondo'].map(k => ({ id: 'b-' + k, ...STARTS[k].make() }));

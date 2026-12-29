@@ -1,4 +1,5 @@
 import { seed } from './seed.js';
+import { migrate } from './library.js';
 import { active, startState, withPrimary, SHAPES } from './logic.js';
 
 export const KEY = active ? `touchline.${active.id}.v1` : 'touchline.v1';
@@ -9,7 +10,7 @@ const box = () => { try { return globalThis.localStorage; } catch { return null;
 export function load(store = box()) {
   try {
     const s = JSON.parse(store.getItem(KEY));
-    if (s?.v === 1 && SHAPES[s.lineup?.shape] && s.lineup.slots?.[s.lineup.shape] && LISTS.every(k => Array.isArray(s[k]))) { const first = start(); s.profile ??= first.profile; if (!Array.isArray(s.boards)) s.boards = first.boards; return withPrimary(s, first.lineup.primary); }
+    if (s?.v === 1 && SHAPES[s.lineup?.shape] && s.lineup.slots?.[s.lineup.shape] && LISTS.every(k => Array.isArray(s[k]))) { const first = start(); s.profile ??= first.profile; if (!Array.isArray(s.boards)) s.boards = first.boards; migrate(s); return withPrimary(s, first.lineup.primary); }
   } catch { /* missing, corrupt or blocked: open on the sample */ }
   return start();
 }

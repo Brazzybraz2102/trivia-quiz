@@ -110,3 +110,16 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 32px)}di
 .blocks li{grid-template-columns:84px minmax(0,1fr) auto auto}.mini-play{padding:0;width:92px}.mini-play svg{border-radius:3px;aspect-ratio:74/62}
 @media(max-width:980px){.editor{grid-template-columns:minmax(0,1fr)}#board{max-height:none}.peek{display:block;position:sticky;top:64px;z-index:3;background:var(--bg);padding:8px 0}.peek svg{height:30vh;border-radius:4px;background:var(--grass)}}
 @media(max-width:700px){.controls:has(#play) .chips{order:3;width:100%}.blocks li{grid-template-columns:64px minmax(0,1fr) auto}.blocks .btns{grid-column:2/-1}.mini-play{width:72px}}
+
+/* Practice library */
+.tags{display:flex;flex-wrap:wrap;gap:4px 6px;margin-top:4px}.filter{margin-bottom:22px}.filter small{color:inherit;opacity:.75}.nothing{padding:12px 0 28px}
+.setpage{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:36px;align-items:start}.setnew{display:grid;gap:14px}.setnew .make{display:grid;align-items:end}.setnew .field:is(svg){border-radius:4px;background:var(--grass)}.choosing{cursor:crosshair}
+.mk{cursor:pointer}.mk circle:not(.hit){stroke:#1d1d1d;stroke-width:.35;fill:#fff}.mk.ours circle:not(.hit){fill:var(--bib)}
+.idle{opacity:.6}#free{max-height:calc(100vh - 250px);background:var(--grass);border-radius:4px;scroll-margin-top:76px}
+.tally{min-height:92px}.tally dl{display:flex;flex-wrap:wrap;gap:6px 26px;margin:8px 0 0}.tally dl div{display:flex;gap:8px;align-items:baseline}.tally dt{color:var(--soft)}.tally dd{margin:0;font:700 23px/1 var(--head)}
+.rules ul{margin:8px 0 0;padding-left:20px;display:grid;gap:6px}.rule{display:flex;justify-content:space-between;align-items:center;gap:12px}.rule>div{display:flex;align-items:center;flex:none}.rule button{width:44px;padding:0;justify-content:center;font-size:20px}.rule output{min-width:62px;text-align:center;font-weight:700}
+.newtag{display:flex;gap:10px;align-items:end}.newtag .field{flex:1;min-width:0}.newtag button{flex:none}
+.jobs ul{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:8px}.jobs li{display:grid;grid-template-columns:34px minmax(0,1fr) minmax(0,1.2fr);gap:10px;align-items:center}.jobs .num{font:700 23px/1 var(--head)}
+@media(max-width:980px){.setpage{grid-template-columns:minmax(0,1fr)}#free{max-height:none}}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.filter .chips button{gap:7px}.starts+.starts{margin-top:32px}
+@media(max-width:700px){.jobs li{grid-template-columns:34px minmax(0,1fr);gap:6px 10px;margin-bottom:8px}.jobs li .field:last-child{grid-column:2}}

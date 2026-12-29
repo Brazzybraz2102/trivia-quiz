@@ -3,7 +3,9 @@ import { load, save, start } from './store.js';
 import { PROGRAM } from './program.js';
 import { openForm, closeDialog, toast } from './ui.js';
 import * as T from './tactics.js';
-import { mount, run, live } from './board.js';
+import * as P from './freeplay.js';
+import * as B from './library.js';
+import { mount, run, live, runFree, pointOn } from './board.js';
 import { who } from './views-board.js';
 import * as team from './views-team.js';
 import * as college from './views-college.js';
@@ -35,7 +37,8 @@ function render() {
   document.title = `${screenName()} - Touchline`;
   for (const id of shut) if ($(id)) $(id).open = false;
   const play = $('board') && curPlay();
-  if (play) mount($('board'), { play, i: ui.step, opts: boardOpts(play), change: changePlay, select: id => { ui.sel = id; render(); }, busy: () => !!stop });
+  if (play) mount($('board'), { play, i: ui.step, opts: boardOpts(play), change: fn => changePlay(p => { const at = B.spotOf(p).join(); fn(p); if (p.kind === 'set' && ui.step === 0 && B.spotOf(p).join() !== at) B.retag(p); }), select: id => { ui.sel = id; render(); }, busy: () => !!stop });
+  if ($('map')) $('map').onclick = e => { if (!e.target.closest('.mk')) { ui.spot = pointOn($('map'), e).map((v, k) => Math.round(Math.min([68, 105][k], Math.max(0, v)))); render(); } };
   if (keep) $('main').querySelector(keep)?.focus({ preventScroll: true });
 }
 let stop = null; // ends the running animation
@@ -48,7 +51,9 @@ function changePlay(fn) {
   if (ui.hist.length > 60) ui.hist.shift();
   commit(() => fn(p));
 }
-function openPlay(id) { Object.assign(ui, { tab: 'plays', play: id, step: 0, sel: null, hist: [] }); if (route === 'practice') { render(); scrollTo(0, 0); } else location.hash = 'practice'; }
+/** Save typing without a redraw. */
+function quiet(fn) { const p = curPlay(); (ui.hist ??= []).push({ p: structuredClone(p), step: ui.step || 0 }); fn(p); persist(); document.querySelector('[data-act=undo-play]').disabled = false; }
+function openPlay(id) { const p = s.boards.find(b => b.id === id); if (!p) return; Object.assign(ui, { tab: B.tabOf(p), play: id, step: 0, sel: null, hist: [] }); if (route === 'practice') { render(); scrollTo(0, 0); } else location.hash = 'practice'; }
 const addPlay = p => { const x = { id: uid(), ...p }; s.boards.push(x); persist(); openPlay(x.id); return x; };
 function persist() {
   if (!save(s) && !warned) { warned = true; toast('This browser is blocking storage, so changes will be lost when you close the page.'); }
@@ -92,6 +97,10 @@ function logForm(rid) {
     save: ({ rid: r, ...l }) => commit(() => s.recruits.find(x => x.id === r).log.push(l), 'Contact saved') });
 }
 
+const drawings = () => Object.keys(B.KIND).flatMap(k => s.boards.filter(b => b.kind === k).map(b => [b.id, `${B.KIND[k]}: ${b.name}`]));
+const blockFrom = p => ({ name: p.name, min: p.kind === 'free' ? P.totalMinutes(p.rules) : 15, note: p.kind === 'free' ? p.points || '' : p.frames.map(f => f.note).filter(Boolean).join(' '), play: p.id });
+const setRules = (k, v) => changePlay(p => { p.rules = P.setRule(p.rules, k, v); B.layFree(p); });
+
 const ACT = {
   pos: pick('pos'), past: pick('past'), type: pick('type'), 'gear-f': pick('gear'), rpos: pick('rpos'), grad: pick('grad'), ctype: pick('ctype'), fb: pick('fb'), 'pick-plan': pick('plan'), 'pick-opp': pick('opp'),
   level: id => setLevel(id),
@@ -130,15 +139,35 @@ const ACT = {
   'dup-plan': id => commit(() => { const c = structuredClone(s.plans.find(p => p.id === id)); c.id = uid(); c.title += ' (copy)'; s.plans.push(c); ui.plan = c.id; }, 'Plan copied'),
   block: i => {
     const p = curPlan(), b = i === '' ? null : p.blocks[i];
-    openForm({ title: b ? b.name : 'Add block', value: b || { min: 15 }, fields: [F('name', 'Activity', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 }), sel('play', 'Drawing', [['', 'None'], ...s.boards.map(x => [x.id, x.name])]), F('note', 'Coaching points', 'area')],
+    openForm({ title: b ? b.name : 'Add block', value: b || { min: 15 }, fields: [F('name', 'Activity', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 }), sel('play', 'Drawing', [['', 'None'], ...drawings()]), F('note', 'Coaching points', 'area')],
       save: v => commit(() => { if (b) Object.assign(b, v); else p.blocks.push(v); }, 'Saved'), del: b && (() => commitUndo(() => p.blocks.splice(i, 1), `Deleted ${b.name}`)) });
   },
-  'draw-block': i => { const b = curPlan().blocks[i], p = T.STARTS.match.make(s.lineup.primary); p.name = b.name; b.play = addPlay(p).id; persist(); },
+  'draw-block': i => { const b = curPlan().blocks[i]; openForm({ title: `Drawing for ${b.name}`, value: { play: '' }, saveLabel: 'Add', fields: [sel('play', 'Use', [['', 'A new play'], ...drawings()], { wide: true })],
+    save: v => { if (v.play) { commit(() => { b.play = v.play; }, 'Added'); return; } const p = B.makeStart('match', s.lineup.primary); p.name = b.name; b.play = addPlay(p).id; persist(); } }); },
+  'to-session': id => { const p = s.boards.find(b => b.id === id); if (!s.plans.length) { toast('Make a session first, under Sessions.'); return; }
+    openForm({ title: `Add ${p.name}`, value: { plan: curPlan().id, ...blockFrom(p) }, saveLabel: 'Add to session', fields: [sel('plan', 'Session', s.plans.map(x => [x.id, `${L.fmt(x.date)}: ${x.title}`]), { wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 })],
+      save: v => commit(() => { s.plans.find(x => x.id === v.plan).blocks.push({ ...blockFrom(p), min: v.min }); ui.plan = v.plan; }, `Added to ${s.plans.find(x => x.id === v.plan).title}`) }); },
 
-  tab: id => { ui.tab = id; ui.play = null; render(); },
+  tab: id => { ui.tab = id; ui.play = null; ui.tags = []; render(); },
+  'filter-tag': t => { ui.tags = (ui.tags || []).includes(t) ? ui.tags.filter(x => x !== t) : [...(ui.tags || []), t]; render(); }, 'clear-tags': () => { ui.tags = []; render(); },
+  'toggle-tag': t => changePlay(p => { p.tags = p.tags.includes(t) ? p.tags.filter(x => x !== t) : [...p.tags, t]; }),
+  'add-tag': () => { const v = $('new-tag').value; if (!v.trim()) { $('new-tag').focus(); return; } changePlay(p => { const t = B.addTag(s, v); if (!p.tags.includes(t)) p.tags.push(t); }); $('new-tag').focus({ preventScroll: true }); },
+  'edit-tags': () => openForm({ title: 'Your tags', value: { tags: s.tags.join('\n') }, fields: [F('tags', 'One per line', 'area', { rows: 8, hint: 'Taking a tag off this list takes it off everything.' })], save: v => commitUndo(() => B.keepTags(s, v.tags.split('\n')), 'Tags saved') }),
+  'set-type': pick('setType'), 'set-us': pick('setUs'),
+  'new-set': () => { if (!ui.spot && !['penalty', 'kickoff'].includes(ui.setType)) { toast('Tap the field where it\u2019s taken, or pick a place.'); return; } addPlay(B.makeSet(ui.setType || 'corner', ui.spot || [34, 50], ui.setUs || 'att', s.lineup.primary)); ui.spot = null; },
+  mirror: () => { changePlay(p => B.mirror(p)); toast('Moved to the other side. Undo puts it back.'); },
+  'new-free': k => addPlay(B.makeFree(k)), 'free-steps': id => { addPlay(B.drawFree(s.boards.find(b => b.id === id))); toast('This is a copy to draw on. The free-play drill is still there.'); },
+  rule: id => { const [k, d] = id.split(':'); setRules(k, curPlay().rules[k] + +d); }, 'rule-sides': v => setRules('sides', +v),
+  'run-free': () => {
+    if (stop) { render(); return; }
+    const p = curPlay();
+    stop = runFree($('free'), p, { speed: () => +(ui.speed || 1), label: m => (m.side === 'def' && m.team === 'them' ? '' : m.n),
+      onsay: g => { $('score').innerHTML = String(html`<p id="hint" class="live-note">${g.say}</p><dl><div><dt>Us</dt><dd>${g.points.us}</dd></div><div><dt>Them</dt><dd>${g.points.them}</dd></div><div><dt>Best run of passes</dt><dd>${g.best}</dd></div><div><dt>Times won</dt><dd>${g.wins}</dd></div></dl>`); } });
+    $('play').textContent = 'Stop'; $('free').scrollIntoView({ block: 'nearest' });
+  },
   'open-play': openPlay, 'close-play': () => { ui.play = null; render(); },
-  'new-play': k => addPlay(T.STARTS[k].make(s.lineup.primary)),
-  'name-play': id => { const p = s.boards.find(b => b.id === id); openForm({ title: 'Rename play', value: p, fields: [F('name', 'Name', 'text', { req: true, wide: true })], save: v => commit(() => { p.name = v.name; }, 'Renamed') }); },
+  'new-play': k => addPlay(B.makeStart(k, s.lineup.primary)),
+  'name-play': id => { const p = s.boards.find(b => b.id === id); openForm({ title: 'Rename', value: p, fields: [F('name', 'Name', 'text', { req: true, wide: true })], save: v => commit(() => { p.name = v.name; }, 'Renamed') }); },
   'dup-play': id => { const { id: _, ...p } = structuredClone(s.boards.find(b => b.id === id)); p.name += ' (copy)'; addPlay(p); toast('Copied. You\u2019re editing the copy.'); },
   'del-play': id => { const n = s.boards.find(b => b.id === id).name; ui.play = null; commitUndo(() => { s.boards = s.boards.filter(b => b.id !== id); for (const pl of s.plans) for (const b of pl.blocks) if (b.play === id) b.play = ''; }, `Deleted ${n}`); },
   step: k => { ui.step = +k; render(); },
@@ -154,7 +183,7 @@ const ACT = {
     else p.gear.push(k === 'zone' ? { id, kind: k, x: x - 7, y: y - 7, w: 14, h: 14 } : { id, kind: k, x, y });
     ui.sel = id;
   }),
-  us: v => changePlay(p => { p.us = v; }), 'field-view': v => changePlay(p => { p.view = v; }), speed: v => { ui.speed = v; if (stop) for (const b of document.querySelectorAll('[data-act=speed]')) b.setAttribute('aria-pressed', b.dataset.id === v); else render(); },
+  us: v => changePlay(p => { p.us = v; if (p.kind === 'set') B.retag(p); }), 'field-view': v => changePlay(p => { p.view = v; }), speed: v => { ui.speed = v; if (stop) for (const b of document.querySelectorAll('[data-act=speed]')) b.setAttribute('aria-pressed', b.dataset.id === v); else render(); },
   loop: () => { ui.loop = !ui.loop; const b = document.querySelector('[data-act=loop]'); b.textContent = `Repeat ${ui.loop ? 'on' : 'off'}`; b.setAttribute('aria-pressed', ui.loop); },
   simulate: () => { const p = curPlay(); if (!T.tokens(p).some(t => t.side === 'att' && t.pos !== 'GK')) { toast('Pick a formation for the offense first, or add attackers.'); return; } const from = ui.step; ui.sel = null; changePlay(x => { T.simulate(x, from); }); ui.step = from; ACT.play(); },
   play: () => {
@@ -223,12 +252,16 @@ function setLevel(id) {
 }
 
 const LIVE = {
+  'rule-set': (id, v) => setRules(id.slice(5), v), 'free-points': (_, v) => quiet(p => { p.points = v.trim(); }),
+  'set-spot': (_, v) => { ui.spot = v ? v.split(',').map(Number) : null; render(); },
+  'job-who': (id, v) => changePlay(p => { for (const e of p.extra) if (v && e.pid === v) e.pid = ''; p.extra.find(e => e.id === id).pid = v; }),
+  job: (id, v) => quiet(p => { p.extra.find(e => e.id === id).job = v.trim(); }),
   'team-shape': (id, v) => changePlay(p => { const side = id.slice(0, 3); p[side].shape = v; p.off = p.off.filter(x => !new RegExp(`^${side[0]}\\d`).test(x)); }),
   'team-style': (id, v) => changePlay(p => T.setStyle(p, id.slice(0, 3), v)),
   auto: (id, v, el) => changePlay(p => { p[id].auto = el.checked; }),
   slide: (id, v) => { const [a, k] = id.split('.'); const p = curPlay(); if (ui.before != null) { p[a][k] = ui.before; ui.before = null; } changePlay(x => { x[a][k] = +v; }); },
   // No redraw here: it would swallow the tap on Add step that ended the typing.
-  'step-note': (i, v) => { const p = curPlay(); (ui.hist ??= []).push({ p: structuredClone(p), step: +i }); p.frames[i].note = v.trim(); persist(); document.querySelector('[data-act=undo-play]').disabled = false; },
+  'step-note': (i, v) => quiet(p => { p.frames[i].note = v.trim(); }),
   'run-solid': (_, v, el) => commit(() => { s.runSolid = el.checked; }),
   status: (id, v) => commit(() => { const p = s.players.find(x => x.id === id); p.status = v; if (v === 'Available') p.back = ''; }),
   aid: (id, v) => commit(() => { s.players.find(x => x.id === id).aid = Math.min(100, Math.max(0, +v || 0)); }),
@@ -239,6 +272,7 @@ document.addEventListener('change', e => {
   const c = e.target.dataset.change;
   if (c) { const id = e.target.id; LIVE[c](e.target.dataset.id, e.target.value, e.target); $(id)?.focus(); }
 });
+document.addEventListener('keydown', e => { const a = e.target.dataset?.enter; if (a && e.key === 'Enter') { e.preventDefault(); ACT[a](''); } });
 document.addEventListener('input', e => {
   const slide = e.target.dataset.live;
   if (slide && !stop) { // redraw while the slider moves; the change event saves it

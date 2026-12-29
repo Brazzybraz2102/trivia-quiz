@@ -76,7 +76,7 @@ const LEVELS = ['local', 'club', 'college', 'd1'];
   // Plays: draw, step, animate, simulate, style, undo, persist
   await p.selectOption('#level', 'college'); await nav('practice');
   assert.equal(await p.locator('.mini-play').count(), 1, 'plays attached to blocks show in the session');
-  await p.click('[data-act="tab"][data-id="plays"]'); await p.click('[data-act="new-play"][data-id="match"]');
+  await p.click('[data-act="tab"][data-id="play"]'); await p.click('[data-act="new-play"][data-id="match"]');
   const steps = () => p.locator('[data-act="step"]').count(), saved = () => p.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).boards.at(-1));
   const at = async id => { const r = await p.locator(`#board [data-tok="${id}"] .hit`).boundingBox(); return [r.x + r.width / 2, r.y + r.height / 2]; };
   const drag = async (id, dx, dy) => { await p.locator('#board').scrollIntoViewIfNeeded(); const [x, y] = await at(id); await p.mouse.move(x, y); await p.mouse.down(); await p.mouse.move(x + dx / 2, y + dy / 2); await p.mouse.move(x + dx, y + dy); await p.mouse.up(); };
@@ -99,17 +99,40 @@ const LEVELS = ['local', 'club', 'college', 'd1'];
   await act('name-play'); await p.fill('#f-name', '<img src=x onerror=window.bad=1>'); await submit(); assert.equal(await p.evaluate(() => window.bad), undefined);
   await p.locator('#board [data-tok="a9"]').focus(); await p.keyboard.press('ArrowUp'); assert.equal(await p.evaluate(() => document.activeElement.dataset.tok), 'a9');
   await act('del-play'); await p.click('#toast button'); assert.match(await saved().then(x => x.name), /<img/);
-  await p.click('[data-act="tab"][data-id="sessions"]'); await act('draw-block'); assert.equal(await p.locator('#board').count(), 1);
+  await p.click('[data-act="tab"][data-id="sessions"]'); await act('draw-block'); await submit(); assert.equal(await p.locator('#board').count(), 1);
+  // Set pieces: pick a kind and a spot, get people, jobs and location tags; filter; mirror
+  const tab = k => p.click(`[data-act="tab"][data-id="${k}"]`), last = () => p.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).boards.at(-1));
+  await act('close-play'); await tab('set'); await act('new-set'); assert.match(await p.innerText('#toast'), /Tap the field/);
+  await p.click('[data-act="set-type"][data-id="free"]'); const mb = await p.locator('#map').boundingBox(); await p.locator('#map').scrollIntoViewIfNeeded();
+  await p.locator('#map').click({ position: { x: mb.width * 0.2, y: mb.height * 0.5 } }); assert.match(await p.innerText('.setnew .hint'), /Left free kick, midfield/);
+  await p.selectOption('#set-spot', '61,24'); await act('new-set'); let sp = await last(); assert.equal(sp.name, 'Right free kick, attacking third'); assert.deepEqual(sp.tags, ['Right wing', 'Attacking third']);
+  await p.selectOption('#who-ax0', 'p5'); assert.equal((await last()).extra.find(e => e.id === 'ax0').pid, 'p5');
+  await p.fill('#job-ax0', '<i>Whip it</i>'); await p.fill('#new-tag', 'Wexcombe week'); await p.press('#new-tag', 'Enter');
+  sp = await last(); assert(sp.tags.includes('Wexcombe week')); assert.equal(sp.extra[0].job, '<i>Whip it</i>'); assert.equal(await p.inputValue('#job-ax0'), '<i>Whip it</i>');
+  await p.click('[data-act="mirror"]'); assert.equal((await last()).name, 'Left free kick, attacking third'); await act('undo-play'); assert.equal((await last()).name, sp.name);
+  await act('to-session'); await submit(); await act('close-play');
+  await p.click('[data-act="filter-tag"][data-id="Wexcombe week"]'); assert.equal(await p.locator('.playcard').count(), 1); assert.equal(await p.locator('.mk').count(), 1);
+  await act('clear-tags'); assert(await p.locator('.playcard').count() > 3);
+  await p.click('.mk >> nth=0'); await act('edit-tags'); await p.fill('#f-tags', ''); await submit(); assert(!(await last()).tags.includes('Wexcombe week'));
+  await act('close-play'); await tab('sessions'); assert((await text()).includes('Right free kick, attacking third'));
+  // Free play: rules in, live drill out
+  await tab('drill'); await p.click('[data-act="new-free"][data-id="trans"]'); assert.equal(await p.locator('#free .tok .o').count(), 8); assert.equal(await p.locator('#free .tok .x').count(), 4);
+  await p.click('[data-act="rule"][data-id="off:1"]'); assert.equal(await p.locator('#free .tok .o').count(), 10); assert.match(await p.innerText('.rules'), /5 on offense, 2 on defense/); assert.equal(await p.evaluate(() => document.activeElement.dataset.id), 'off:1');
+  await act('undo-play'); assert.match(await p.innerText('.rules'), /4 on offense/);
+  await act('speed', 'Fast'); await p.click('#play'); await p.waitForFunction(() => /\d+ pass(es)? in a row|Won it/.test(document.querySelector('#hint').textContent)); assert.equal(await p.innerText('#play'), 'Stop'); await p.click('#play'); assert.equal(await p.innerText('#play'), 'Run the drill');
+  await p.fill('#rule-custom', '<b>Weak foot</b>\nNo talking'); await p.press('#rule-custom', 'Tab'); assert.match(await p.innerText('.rules'), /<b>Weak foot<\/b>\nNo talking/);
+  await p.click('[data-act="rule-sides"][data-id="1"]'); assert.equal((await last()).rules.win, 'swap'); await p.selectOption('#rule-win', 'keep'); await p.selectOption('#rule-score', 'goals'); assert.equal((await last()).gear.filter(g => g.kind === 'goal').length, 2);
+  await act('free-steps'); assert.equal((await last()).kind, 'drill'); assert.equal(await p.locator('#board').count(), 1);
   // A finger drags a player without scrolling the page
   { const m = await b.newContext({ viewport: { width: 360, height: 780 }, hasTouch: true, isMobile: true }), q = await m.newPage();
-    await q.route(/fonts\.(googleapis|gstatic)/, r => r.abort()); await q.goto(url + '#practice'); await q.click('[data-act="tab"][data-id="plays"]'); await q.click('[data-act="new-play"][data-id="match"]');
+    await q.route(/fonts\.(googleapis|gstatic)/, r => r.abort()); await q.goto(url + '#practice'); await q.click('[data-act="tab"][data-id="play"]'); await q.click('[data-act="new-play"][data-id="match"]');
     const c = await m.newCDPSession(q), r = await q.locator('#board [data-tok="a6"] .hit').boundingBox(), x = r.x + r.width / 2, y = r.y + r.height / 2, y0 = await q.evaluate(() => scrollY);
     const touch = (type, pts) => c.send('Input.dispatchTouchEvent', { type, touchPoints: pts });
     await touch('touchStart', [{ x: x + 12, y }]); for (const k of [10, 30, 50]) await touch('touchMove', [{ x: x + 12, y: y - k }]); await touch('touchEnd', []);
     assert('a6' in await q.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).boards.at(-1).frames[0].pos), 'touch drag moves the player'); assert.equal(await q.evaluate(() => scrollY), y0); await m.close(); }
   // A save from before plays existed keeps its edits and gains the examples
-  await p.evaluate(() => { const o = JSON.parse(localStorage.getItem('touchline.v1')); delete o.boards; o.profile.name = 'Kept'; localStorage.setItem('touchline.v1', JSON.stringify(o)); });
-  await p.reload(); await p.waitForSelector('#main h1'); assert.equal(await p.innerText('#who'), 'Kept'); await nav('practice'); await p.click('[data-act="tab"][data-id="plays"]'); assert.equal(await p.locator('.playcard').count(), 4);
+  await p.evaluate(() => { const o = JSON.parse(localStorage.getItem('touchline.v1')); delete o.boards; delete o.lib; delete o.tags; o.profile.name = 'Kept'; localStorage.setItem('touchline.v1', JSON.stringify(o)); });
+  await p.reload(); await p.waitForSelector('#main h1'); assert.equal(await p.innerText('#who'), 'Kept'); await nav('practice'); for (const [k, n] of [['set', 4], ['play', 2], ['drill', 3]]) { await p.click(`[data-act="tab"][data-id="${k}"]`); assert.equal(await p.locator('.playcard').count(), n, k); }
 
   // Opens on the sample when storage is corrupt
   await p.evaluate(() => localStorage.setItem('touchline.v1', '{nope')); await p.reload(); await nav('home'); assert.match(await p.innerText('h1'), /Herons at Wexcombe/i);

@@ -1,8 +1,14 @@
 // Draws a play as SVG and handles dragging and animation. Rules live in tactics.js.
 import * as T from './tactics.js';
+import { tick, start as kickOff } from './freeplay.js';
 
 const r1 = n => Math.round(n * 100) / 100;
-export const VIEWS = { full: ['Full field', '-3 -4 74 113'], half: ['Attacking half', '-3 -4 74 62'], own: ['Own half', '-3 47 74 62'] };
+export const VIEWS = { full: ['Full field', '-3 -4 74 113'], half: ['Attacking half', '-3 -4 74 62'], mid: ['Midfield', '-3 20 74 62'], own: ['Own half', '-3 47 74 62'] };
+/** A free-play drill fills the picture with its own grids. */
+function fit(p) {
+  const zs = p.gear.filter(g => g.kind === 'zone'), a = Math.min(...zs.map(z => z.x)) - 5, b = Math.max(...zs.map(z => z.x + z.w)) + 5, c = Math.min(...zs.map(z => z.y)) - 5, d = Math.max(...zs.map(z => z.y + z.h)) + 5;
+  const w = Math.max(b - a, (d - c) * 74 / 62, 34), h = w * 62 / 74; return [(a + b - w) / 2, (c + d - h) / 2, w, h].map(r1).join(' ');
+}
 export const GEAR = { cone: 'Cone', pole: 'Pole', goal: 'Small goal', mannequin: 'Mannequin', hurdle: 'Hurdle', ladder: 'Ladder', coach: 'Coach', zone: 'Zone' };
 
 const FIELD = `<rect x="-3" y="-4" width="74" height="113" class="grass"/>${[0, 2, 4, 6, 8].map(i => `<rect x="-60" y="${i * 10.5}" width="188" height="10.5" class="mow"/>`).join('')}
@@ -56,7 +62,7 @@ export function live(play, states, i, o) {
     + wrap('ball', 'Ball', st.ball, BALL, '<circle class="hit" r="2.4"/>');
 }
 export function field(play, states, i, o = {}) {
-  return `<svg ${o.id ? `id="${o.id}"` : ''} class="field" viewBox="${VIEWS[play.view][1]}" ${o.edit ? 'role="group" aria-label="Field"' : 'aria-hidden="true"'}>${FIELD}<g class="live">${live(play, states, i, o)}</g></svg>`;
+  return `<svg ${o.id ? `id="${o.id}"` : ''} class="field" viewBox="${play.kind === 'free' ? fit(play) : (VIEWS[play.view] || VIEWS.half)[1]}" ${o.edit ? 'role="group" aria-label="Field"' : 'aria-hidden="true"'}>${FIELD}<g class="live">${live(play, states, i, o)}</g></svg>`;
 }
 
 /** Wire up the editor's field. ctx: { play, i, opts, change(fn), select(id) } */
@@ -134,4 +140,30 @@ export function run(svg, play, o) {
   };
   scene(); raf = requestAnimationFrame(tick);
   return () => { over = true; cancelAnimationFrame(raf); return i; };
+}
+
+/** The whole field with a mark for each set piece where it is taken. */
+export function map(marks, ghost, choosing) {
+  const at = {}, ball = p => `<g transform="translate(${r1(p[0])} ${r1(p[1])}) scale(1.5)">${BALL}</g>`;
+  return `<svg id="map" class="field${choosing ? ' choosing' : ''}" viewBox="${VIEWS.full[1]}" aria-hidden="true">${FIELD}${marks.map(m => {
+    const k = `${Math.round(m.at[0] / 4)},${Math.round(m.at[1] / 4)}`, n = at[k] = (at[k] ?? -1) + 1, x = m.at[0] + (m.at[0] > 34 ? -1 : 1) * n * 6;
+    return `<g class="mk ${m.ours ? 'ours' : 'theirs'}" data-act="open-play" data-id="${m.id}" transform="translate(${r1(Math.min(65.5, Math.max(2.5, x)))} ${r1(Math.min(102, Math.max(2.5, m.at[1])))})"><circle r="4.5" class="hit"/><circle r="2.6"/><text y="1">${m.n}</text></g>`;
+  }).join('')}${ghost ? ball(ghost) : ''}</svg>`;
+}
+export const pointOn = (svg, e) => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); return [p.x, p.y]; };
+
+/** Run a free-play drill live. Returns stop(). */
+export function runFree(svg, play, o) {
+  const g = kickOff(play.rules), box = svg.querySelector('.live'), gear = [...box.querySelectorAll('[data-tok]')].filter(x => play.gear.some(y => y.id === x.dataset.tok)).map(x => x.outerHTML).join('');
+  let was = null, raf, over = false, said = '';
+  const frame = now => {
+    if (over || !svg.isConnected) return;
+    let left = Math.min(0.1, was ? (now - was) / 1000 : 0) * o.speed(); was = now;
+    while (left > 0) { tick(g, Math.min(0.04, left)); left -= 0.04; }
+    box.innerHTML = gear + g.men.map(m => `<g transform="translate(${r1(m.p[0])} ${r1(m.p[1])})"${m.z === g.z ? '' : ' class="idle"'}>${symbol(m, o.label(m), m.team === 'us')}</g>`).join('') + `<g transform="translate(${r1(g.ball.p[0])} ${r1(g.ball.p[1])})">${BALL}</g>`;
+    const line = [g.say, g.points.us, g.points.them, g.best, g.wins].join(); if (line !== said) { said = line; o.onsay(g); }
+    raf = requestAnimationFrame(frame);
+  };
+  raf = requestAnimationFrame(frame);
+  return () => { over = true; cancelAnimationFrame(raf); };
 }
