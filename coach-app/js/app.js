@@ -56,6 +56,7 @@ function quiet(fn) { const p = curPlay(); (ui.hist ??= []).push({ p: structuredC
 function openPlay(id) { const p = s.boards.find(b => b.id === id); if (!p) return; Object.assign(ui, { tab: B.tabOf(p), play: id, step: 0, sel: null, hist: [] }); if (route === 'practice') { render(); scrollTo(0, 0); } else location.hash = 'practice'; }
 const addPlay = p => { const x = { id: uid(), ...p }; s.boards.push(x); persist(); openPlay(x.id); return x; };
 function persist() {
+  $('toast').hidden = true; // an older Undo would also take back whatever came after it
   if (!save(s) && !warned) { warned = true; toast('This browser is blocking storage, so changes will be lost when you close the page.'); }
 }
 function commit(fn, msg) { fn(s); persist(); render(); if (msg) toast(msg); }
@@ -98,7 +99,6 @@ function logForm(rid) {
 }
 
 const drawings = () => Object.keys(B.KIND).flatMap(k => s.boards.filter(b => b.kind === k).map(b => [b.id, `${B.KIND[k]}: ${b.name}`]));
-const blockFrom = p => ({ name: p.name, min: p.kind === 'free' ? P.totalMinutes(p.rules) : 15, note: p.kind === 'free' ? p.points || '' : p.frames.map(f => f.note).filter(Boolean).join(' '), play: p.id });
 const setRules = (k, v) => changePlay(p => { p.rules = P.setRule(p.rules, k, v); B.layFree(p); });
 
 const ACT = {
@@ -142,11 +142,15 @@ const ACT = {
     openForm({ title: b ? b.name : 'Add block', value: b || { min: 15 }, fields: [F('name', 'Activity', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 }), sel('play', 'Drawing', [['', 'None'], ...drawings()]), F('note', 'Coaching points', 'area')],
       save: v => commit(() => { if (b) Object.assign(b, v); else p.blocks.push(v); }, 'Saved'), del: b && (() => commitUndo(() => p.blocks.splice(i, 1), `Deleted ${b.name}`)) });
   },
-  'draw-block': i => { const b = curPlan().blocks[i]; openForm({ title: `Drawing for ${b.name}`, value: { play: '' }, saveLabel: 'Add', fields: [sel('play', 'Use', [['', 'A new play'], ...drawings()], { wide: true })],
-    save: v => { if (v.play) { commit(() => { b.play = v.play; }, 'Added'); return; } const p = B.makeStart('match', s.lineup.primary); p.name = b.name; b.play = addPlay(p).id; persist(); } }); },
+  'keep-block': i => { const b = curPlan().blocks[i]; commit(() => { const p = { id: uid(), ...B.newDrill({ name: b.name, min: b.min, points: b.note }) }; s.boards.push(p); b.play = p.id; }, `${b.name} is in your drills`); },
+  'new-drill': where => openForm({ title: 'New drill', value: { min: 15 }, saveLabel: 'Add drill', fields: [F('name', 'Name', 'text', { req: true, wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, max: 180, step: 1 }), F('players', 'Players needed', 'number', { min: 1, max: 60, step: 1 }), F('needs', 'Equipment', 'text', { wide: true }), F('points', 'Coaching points', 'area')],
+    save: v => { const p = { id: uid(), ...B.newDrill(v) }; if (where === 'session') { commit(() => { s.boards.push(p); curPlan().blocks.push(B.blockFrom(p)); }, `${p.name} added to the session and your drills`); return; } s.boards.push(p); persist(); openPlay(p.id); toast('Saved. Draw it here if you want to.'); } }),
+  'pick-open': () => { ui.picking = true; render(); $('picker').scrollIntoView({ block: 'nearest' }); }, 'pick-done': () => { ui.picking = false; ui.dq = ''; ui.pickTags = []; render(); },
+  'pick-from': id => { ui.from = id; ui.pickTags = []; render(); }, 'pick-tag': t => { ui.pickTags = (ui.pickTags || []).includes(t) ? ui.pickTags.filter(x => x !== t) : [...(ui.pickTags || []), t]; render(); },
+  'pick-add': id => { const p = s.boards.find(b => b.id === id); commitUndo(() => curPlan().blocks.push(B.blockFrom(p)), `Added ${p.name}, ${B.minutesOf(p)} minutes`); },
   'to-session': id => { const p = s.boards.find(b => b.id === id); if (!s.plans.length) { toast('Make a session first, under Sessions.'); return; }
-    openForm({ title: `Add ${p.name}`, value: { plan: curPlan().id, ...blockFrom(p) }, saveLabel: 'Add to session', fields: [sel('plan', 'Session', s.plans.map(x => [x.id, `${L.fmt(x.date)}: ${x.title}`]), { wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 })],
-      save: v => commit(() => { s.plans.find(x => x.id === v.plan).blocks.push({ ...blockFrom(p), min: v.min }); ui.plan = v.plan; }, `Added to ${s.plans.find(x => x.id === v.plan).title}`) }); },
+    openForm({ title: `Add ${p.name}`, value: { plan: curPlan().id, ...B.blockFrom(p) }, saveLabel: 'Add to session', fields: [sel('plan', 'Session', s.plans.map(x => [x.id, `${L.fmt(x.date)}: ${x.title}`]), { wide: true }), F('min', 'Minutes', 'number', { req: true, min: 1, step: 1 })],
+      save: v => commit(() => { s.plans.find(x => x.id === v.plan).blocks.push({ ...B.blockFrom(p), min: v.min }); ui.plan = v.plan; }, `Added to ${s.plans.find(x => x.id === v.plan).title}`) }); },
 
   tab: id => { ui.tab = id; ui.play = null; ui.tags = []; render(); },
   'filter-tag': t => { ui.tags = (ui.tags || []).includes(t) ? ui.tags.filter(x => x !== t) : [...(ui.tags || []), t]; render(); }, 'clear-tags': () => { ui.tags = []; render(); },
@@ -252,6 +256,7 @@ function setLevel(id) {
 }
 
 const LIVE = {
+  drill: (k, v, el) => { if (!el.validity.valid) { toast(`Check ${el.labels[0].textContent.toLowerCase()}: ${el.validationMessage}`); el.value = curPlay()[k] || ''; return; } quiet(p => { p[k] = el.type === 'number' ? +v || '' : v.trim(); }); },
   'rule-set': (id, v) => setRules(id.slice(5), v), 'free-points': (_, v) => quiet(p => { p.points = v.trim(); }),
   'set-spot': (_, v) => { ui.spot = v ? v.split(',').map(Number) : null; render(); },
   'job-who': (id, v) => changePlay(p => { for (const e of p.extra) if (v && e.pid === v) e.pid = ''; p.extra.find(e => e.id === id).pid = v; }),
@@ -280,8 +285,9 @@ document.addEventListener('input', e => {
     e.target.previousElementSibling.querySelector('b').textContent = e.target.value;
     const st = T.resolve(p); $('board').querySelector('.live').innerHTML = live(p, st, ui.step, boardOpts(p)); document.querySelector('.peek .live').innerHTML = live(p, st, ui.step, { ...boardOpts(p), edit: false });
   }
-  if (e.target.id !== 'q') return;
-  ui.q = e.target.value; const at = e.target.selectionStart; render(); const q = $('q'); q.focus(); q.setSelectionRange(at, at);
+  const box = e.target.id;
+  if (box !== 'q' && box !== 'dq') return;
+  ui[box] = e.target.value; const at = e.target.selectionStart; render(); const q = $(box); q.focus(); q.setSelectionRange(at, at);
 });
 let dragged = null;
 document.addEventListener('dragstart', e => { dragged = e.target.closest?.('.card')?.dataset.id || null; if (dragged) e.dataTransfer.setData('text/plain', dragged); });

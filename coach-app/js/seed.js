@@ -70,7 +70,7 @@ export function seed() {
       { name: '11v11, conditioned', min: 25, note: 'Red presses with three up' },
     ] },
     { id: 'pl2', title: 'Set pieces and walk-through', date: '2026-10-14', target: 60, focus: 'Light legs. Know every job.', blocks: [
-      { name: 'Rondo', min: 10, play: 'b-rondo', note: '' }, { name: 'Attacking corners', min: 15, play: 'b-corner', note: 'Near-post flick, then the short option' },
+      { name: 'Rondo', min: 10, play: 'b-rondo', note: 'Two touch' }, { name: 'Attacking corners', min: 15, play: 'b-corner', note: 'Near-post flick, then the short option' },
       { name: 'Defending corners', min: 15, note: 'Three zonal, five marking' }, { name: 'Shape walk-through', min: 15, note: 'Both formations' },
     ] },
   ];

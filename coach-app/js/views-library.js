@@ -4,27 +4,40 @@ import * as P from './freeplay.js';
 import * as T from './tactics.js';
 import { field, map } from './board.js';
 import { editor, thumb, tagPanel, top, select, who } from './views-board.js';
-import { head, btn, chips, tag } from './ui.js';
+import { head, btn, chips, tag, empty } from './ui.js';
 const { html, raw } = L;
 
 export const tabs = tab => html`<div class="tools">${chips(Object.entries(B.TABS), tab, 'tab')}</div>`;
 const TEXT = {
   set: ['Set pieces', 'Corners, free kicks and throw-ins, kept by where on the field they happen.'],
   play: ['Plays', 'Patterns for open play, drawn step by step.'],
-  drill: ['Drills', 'Made for practice. Free play runs on rules; the rest go step by step.'],
+  drill: ['Drills', 'Your collection. Build it up here, then fill your sessions from it.'],
 };
-const steps = p => (p.kind === 'free' ? `Free play, ${P.shortRules(p.rules)}` : `${p.kind === 'set' ? `${p.us === 'def' ? 'Against us' : 'For us'}, ` : ''}${p.frames.length} ${p.frames.length === 1 ? 'step' : 'steps'}`);
-const card = (s, p, n) => html`<button type="button" class="playcard" data-act="open-play" data-id="${p.id}">${thumb(s, p)}<b>${n ? `${n}. ` : ''}${p.name}</b><small>${steps(p)}</small><span class="tags">${p.tags.map(t => tag(t))}</span></button>`;
+const steps = p => (p.kind === 'free' ? `free play, ${P.shortRules(p.rules)}` : `${p.kind === 'set' ? `${p.us === 'def' ? 'Against us' : 'For us'}, ` : ''}${p.frames.length} ${p.frames.length === 1 ? 'step' : 'steps'}`);
+const about = (s, p) => { const n = B.playersOf(p), used = B.usedIn(s, p.id); return [`${B.minutesOf(p)} min`, n ? `${n} players` : '', steps(p), used ? `in ${used} ${used === 1 ? 'session' : 'sessions'}` : ''].filter(Boolean).join(', '); };
+const card = (s, p, n) => html`<div class="item"><button type="button" class="playcard" data-act="open-play" data-id="${p.id}">${thumb(s, p)}<b>${n ? `${n}. ` : ''}${p.name}</b><small>${about(s, p)}</small><span class="tags">${p.tags.map(t => tag(t))}</span></button>${btn('Add to a session', 'to-session', p.id, 'ghost')}</div>`;
+
+/** Inside a session: pick from the collection, as many as you like. */
+export function picker(s, ui, pl) {
+  const kind = ui.from || 'drill', all = s.boards.filter(b => B.tabOf(b) === kind), on = (ui.pickTags || []).filter(t => B.allTags(s).includes(t)), list = B.search(B.matching(all, on), ui.dq || ''), left = (+pl.target || 0) - L.minutes(pl);
+  return html`<section class="picker" id="picker"><div class="head"><div><h2>Add to ${pl.title}</h2><p>${left > 0 ? `${left} minutes left to fill.` : left === 0 ? 'The session is full.' : `${-left} minutes over.`}</p></div>${btn('Done', 'pick-done', '', 'ghost')}</div>
+    ${chips(Object.entries(B.TABS).slice(1), kind, 'pick-from')}
+    <div class="field"><label for="dq">Search</label><input id="dq" type="search" value="${ui.dq || ''}" placeholder="Name, tag or coaching point" autocomplete="off"></div>
+    ${chipsFor(B.usedTags(s, all), on, 'pick-tag')}
+    ${list.length ? html`<ul>${list.map(p => { const n = pl.blocks.filter(b => b.play === p.id).length; return html`<li><button type="button" class="mini-play" data-act="open-play" data-id="${p.id}" aria-label="Open ${p.name}">${thumb(s, p)}</button><div><b>${p.name}</b><small>${about(s, p)}</small>${n ? html`<small class="ok">Added${n > 1 ? ` ${n} times` : ''}</small>` : ''}</div>${btn('Add', 'pick-add', p.id)}</li>`; })}</ul>` : html`<p class="quiet">Nothing matches. ${all.length ? 'Try fewer tags or another word.' : ''}</p>`}
+    ${btn('New drill', 'new-drill', 'session', 'ghost')}</section>`;
+}
+const chipsFor = (used, on, act) => (used.length ? html`<div class="chips tagset" role="group" aria-label="Filter by tag">${used.map(([t, n]) => html`<button type="button" data-act="${act}" data-id="${t}" aria-pressed="${on.includes(t)}">${t} <small>${n}</small></button>`)}</div>` : '');
 const starts = (title, items) => html`<section class="starts"><h2>${title}</h2><div>${items.map(([act, k, x]) => html`<button type="button" class="ghost" data-act="${act}" data-id="${k}"><b>${x.name}</b><small>${x.what}</small></button>`)}</div></section>`;
 
 export function library(s, ui) {
   const p = s.boards.find(b => b.id === ui.play);
   if (p) return p.kind === 'free' ? freeEditor(s, ui, p) : editor(s, ui, p);
   const tab = ui.tab, all = s.boards.filter(b => B.tabOf(b) === tab), on = (ui.tags || []).filter(t => B.allTags(s).includes(t)), list = B.matching(all, on), used = B.usedTags(s, all);
-  const filter = used.length ? html`<div class="filter"><span class="lab">Show only</span><div class="chips" role="group" aria-label="Filter by tag">${used.map(([t, n]) => html`<button type="button" data-act="filter-tag" data-id="${t}" aria-pressed="${on.includes(t)}">${t} <small>${n}</small></button>`)}${on.length ? btn('Clear', 'clear-tags', '', 'link') : ''}</div></div>` : '';
-  const cards = list.length ? html`<div class="gallery">${list.map((b, i) => card(s, b, tab === 'set' && i + 1))}</div>` : html`<p class="quiet nothing">${all.length ? 'Nothing here has all of those tags.' : 'Nothing saved here yet.'}</p>`;
+  const filter = used.length ? html`<div class="filter"><span class="lab">Show only</span>${chipsFor(used, on, 'filter-tag')}${on.length ? btn('Clear', 'clear-tags', '', 'link') : ''}</div>` : '';
+  const cards = list.length ? html`<div class="gallery">${list.map((b, i) => card(s, b, tab === 'set' && i + 1))}</div>` : all.length || tab !== 'drill' ? html`<p class="quiet nothing">${all.length ? 'Nothing here has all of those tags.' : 'Nothing saved here yet.'}</p>` : empty('No drills yet', 'Add one, or start from an example below.', 'new-drill', 'New drill');
   const drills = starts('New free-play drill', Object.entries(P.FREE).map(([k, x]) => ['new-free', k, x]));
-  return html`${head(...TEXT[tab])}${tabs(tab)}
+  return html`${head(...TEXT[tab], tab === 'drill' ? btn('New drill', 'new-drill') : '')}${tabs(tab)}
     ${tab === 'set' ? html`<div class="setpage">${setMap(s, ui, list)}<div>${filter}${cards}</div></div>` : html`${filter}${cards}`}
     ${tab === 'drill' ? html`${drills}${starts('New step-by-step drill', B.startsFor('drill').map(k => ['new-play', k, T.STARTS[k]]))}` : tab === 'play' ? starts('New play', B.startsFor('play').map(k => ['new-play', k, T.STARTS[k]])) : ''}`;
 }

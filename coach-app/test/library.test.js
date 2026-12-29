@@ -95,3 +95,9 @@ test('sections of the stylesheet do not restyle each other by reusing a class na
   const known = ['field', 'blocks', 'controls']; // shared on purpose
   for (let i = 1; i < parts.length; i++) for (const c of firsts[i]) for (let j = 0; j < i; j++) assert.ok(!firsts[j].has(c) || known.includes(c), `.${c} is styled in two sections`);
 });
+
+test('a drill fills a session block with its own minutes and points', () => {
+  const free = { id: 'x', ...B.makeFree('trans') }; assert.deepEqual(B.blockFrom(free), { name: 'Transitional rondo', min: 15, note: '', play: 'x' });
+  const d = { id: 'y', ...B.newDrill({ name: 'Relay', min: 12, points: 'Sprint back' }) }; assert.deepEqual(B.blockFrom(d), { name: 'Relay', min: 12, note: 'Sprint back', play: 'y' });
+  assert.equal(B.usedIn({ plans: [{ blocks: [{ play: 'y' }, { play: 'y' }] }, { blocks: [] }] }, 'y'), 1); assert.equal(B.search([free, d], ' SPRINT ').length, 1); assert.equal(B.search([free, d], 'possession')[0], free);
+});

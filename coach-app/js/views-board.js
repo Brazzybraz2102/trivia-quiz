@@ -52,6 +52,10 @@ export function editor(s, ui, p) {
   <div class="side">
     <div class="peek">${raw(field(p, st, i, { who: w, runSolid: s.runSolid }))}</div>
     <div class="field"><span class="lab">We are</span>${chips([['att', 'Attacking'], ['def', 'Defending']], p.us, 'us')}</div>
+    ${p.kind === 'drill' ? html`<details open id="d-drill"><summary>Drill details</summary>
+      <div class="two-f"><div class="field"><label for="dr-min">Minutes</label><input id="dr-min" type="number" min="1" max="180" value="${B.minutesOf(p)}" data-change="drill" data-id="min"></div><div class="field"><label for="dr-players">Players needed</label><input id="dr-players" type="number" min="1" max="60" value="${p.players || ''}" placeholder="${B.playersOf(p) || ''}" data-change="drill" data-id="players"></div></div>
+      <div class="field"><label for="dr-needs">Equipment</label><input id="dr-needs" value="${p.needs || ''}" data-change="drill" data-id="needs" placeholder="Such as 8 cones, 2 small goals" autocomplete="off"></div>
+      <div class="field"><label for="dr-points">Coaching points</label><textarea id="dr-points" rows="3" data-change="drill" data-id="points">${p.points || ''}</textarea></div></details>` : ''}
     ${tagPanel(s, p)}
     <details open id="d-att"><summary>Offense${p.us === 'att' ? ' (us)' : ' (opponent)'}</summary>
       <div class="two-f">${select('att-shape', 'Formation', shapes(s), p.att.shape, 'team-shape')}${select('att-style', 'Style of play', styles(T.OFFENSE), p.att.style, 'team-style')}</div>

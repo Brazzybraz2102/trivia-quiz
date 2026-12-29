@@ -54,7 +54,7 @@ const LEVELS = ['local', 'club', 'college', 'd1'];
   assert((await p.innerText('.spot >> nth=9')).includes('Haddad'));
   assert.match(await p.innerText('.spot >> nth=9'), /, (then )?#9/); // promoted backup swaps with the starter
   await act('primary'); await nav('home'); assert.equal(await p.locator('.spot').count(), 11); assert((await p.innerText('.spot >> nth=9')).includes('Haddad'));
-  await nav('practice'); await act('block', 'Add block'); await p.fill('#f-name', 'Cool down'); await submit(); assert.match(await text(), /15 over|10 over/);
+  await nav('practice'); await act('block', 'Add a plain block'); await p.fill('#f-name', 'Cool down'); await submit(); assert.match(await text(), /15 over|10 over/);
   await nav('gear'); await act('gear-out'); await submit(); assert.match(await text(), /8 of 12|9 of 12/);
 
   await nav('recruiting'); await p.dragAndDrop('.card:has-text("Avery")', '[data-drop="Committed"]');
@@ -99,7 +99,18 @@ const LEVELS = ['local', 'club', 'college', 'd1'];
   await act('name-play'); await p.fill('#f-name', '<img src=x onerror=window.bad=1>'); await submit(); assert.equal(await p.evaluate(() => window.bad), undefined);
   await p.locator('#board [data-tok="a9"]').focus(); await p.keyboard.press('ArrowUp'); assert.equal(await p.evaluate(() => document.activeElement.dataset.tok), 'a9');
   await act('del-play'); await p.click('#toast button'); assert.match(await saved().then(x => x.name), /<img/);
-  await p.click('[data-act="tab"][data-id="sessions"]'); await act('draw-block'); await submit(); assert.equal(await p.locator('#board').count(), 1);
+  await p.click('[data-act="tab"][data-id="sessions"]'); const plan = () => p.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).plans[0].blocks), boards = () => p.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).boards);
+  const kept = (await boards()).length, loose = (await plan()).filter(b => !b.play).length; await act('keep-block'); assert.equal((await boards()).length, kept + 1); assert.equal((await plan()).filter(b => !b.play).length, loose - 1);
+  // Fill a session from the collection
+  const had = (await plan()).length; await act('pick-open'); await p.fill('#dq', 'transitional'); assert.equal(await p.locator('.picker li').count(), 1); assert.equal(await p.evaluate(() => document.activeElement.id), 'dq');
+  await act('pick-add'); assert.equal((await plan()).length, had + 1); assert.equal((await plan()).at(-1).min, 15); assert.match(await p.innerText('.picker li'), /Added/);
+  await p.click('#toast button'); assert.equal((await plan()).length, had); await p.fill('#dq', ''); await p.click('[data-act="pick-tag"][data-id="Warm-up"]'); await act('pick-add'); assert.equal((await plan()).length, had + 1);
+  await act('down'); assert.equal(await p.isVisible('#toast'), false, 'an old Undo goes away after another edit');
+  await p.click('[data-act="new-drill"]'); await p.fill('#f-name', 'Finishing <b>relay</b>'); await p.fill('#f-min', '12'); await p.fill('#f-players', '16'); await submit();
+  assert.equal((await plan()).at(-1).name, 'Finishing <b>relay</b>'); assert.equal((await boards()).at(-1).players, 16); await act('pick-done');
+  await p.click('[data-act="tab"][data-id="drill"]'); assert.match(await p.innerText('.item:has-text("relay")'), /12 min, 16 players, 1 step, in 1 session/);
+  await p.click('.item:has-text("relay") .playcard'); await p.fill('#dr-min', '18'); await p.press('#dr-min', 'Tab'); assert.equal((await boards()).at(-1).min, 18); assert.equal((await plan()).at(-1).min, 12, 'a planned session keeps its own minutes');
+  await act('del-play'); assert.equal((await plan()).at(-1).name, 'Finishing <b>relay</b>', 'deleting a drill leaves the session block'); await p.click('#toast button'); await p.click('.item:has-text("relay") .playcard');
   // Set pieces: pick a kind and a spot, get people, jobs and location tags; filter; mirror
   const tab = k => p.click(`[data-act="tab"][data-id="${k}"]`), last = () => p.evaluate(() => JSON.parse(localStorage.getItem('touchline.v1')).boards.at(-1));
   await act('close-play'); await tab('set'); await act('new-set'); assert.match(await p.innerText('#toast'), /Tap the field/);

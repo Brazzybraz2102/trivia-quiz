@@ -5,7 +5,7 @@ import * as P from './freeplay.js';
 
 const W = T.W, H = T.H, dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 /** Tab for each kind. Drills are either drawn step by step ('drill') or free play run by rules ('free'). */
-export const TABS = { sessions: 'Sessions', set: 'Set pieces', play: 'Plays', drill: 'Drills' };
+export const TABS = { sessions: 'Sessions', drill: 'Drills', play: 'Plays', set: 'Set pieces' };
 export const KIND = { set: 'Set piece', play: 'Play', drill: 'Drill', free: 'Free play' };
 export const tabOf = p => (p.kind === 'free' ? 'drill' : p.kind);
 
@@ -34,6 +34,15 @@ export function place([x, y], us = 'att') {
 }
 export const spotOf = p => { const b = T.resolve(p)[0].ball; return [Math.min(W, Math.max(0, b[0])), Math.min(H, Math.max(0, b[1]))]; };
 export const retag = p => { p.tags = [...place(spotOf(p), p.us), ...(p.tags || []).filter(t => !WHERE.includes(t))]; return p; };
+
+// Filling a session
+export const minutesOf = p => (p.kind === 'free' ? P.totalMinutes(p.rules) : +p.min || 15);
+export const playersOf = p => (p.kind === 'free' ? P.headcount(p.rules) : +p.players || T.tokens(p).length);
+/** A session block made from something in the collection. The session keeps its own copy of the words and minutes. */
+export const blockFrom = p => ({ name: p.name, min: minutesOf(p), note: p.points || (p.kind === 'free' ? '' : p.frames.map(f => f.note).filter(Boolean).join(' ')), play: p.id });
+export const usedIn = (s, id) => s.plans.filter(pl => pl.blocks.some(b => b.play === id)).length;
+export const newDrill = v => ({ ...makeStart('empty'), name: v.name, min: v.min || 15, players: v.players || '', needs: v.needs || '', points: v.points || '' });
+export const search = (list, q) => { const w = q.trim().toLowerCase(); return w ? list.filter(p => [p.name, p.points, ...p.tags].join(' ').toLowerCase().includes(w)) : list; };
 
 // Set pieces
 export const SETS = { corner: 'Corner', free: 'Free kick', throw: 'Throw-in', goalkick: 'Goal kick', penalty: 'Penalty', kickoff: 'Kickoff' };
