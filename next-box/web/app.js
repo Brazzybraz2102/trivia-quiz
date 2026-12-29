@@ -386,7 +386,7 @@ async function loadPrinters(check = true) {
   $("#printerList").innerHTML = ps.map((p) => `<div class="user" data-pid="${esc(p.id)}"><div class="top">
       <span class="dot" aria-hidden="true"></span><b>${esc(p.name)}</b> <span class="muted pstate"></span>
       <span class="muted">${esc(printOpts.drivers[p.driver]?.name || p.driver)}</span></div>
-    <div class="muted">${esc(p.address)}${p.driver === "brother_ql" ? ` · ${esc(p.model)} · ${esc(labelName(p.label))}` : ""} · ${p.width_px} dots${p.ink === "black_red" ? " · black + red roll" : ""}</div>
+    <div class="muted">${esc(p.address)}${p.driver === "brother_ql" ? ` · ${esc(p.model)} · ${esc(labelName(p.label))}` : ""}${p.driver === "system" ? ` · ${esc(sysPaperWords(p))} · ${esc(PW_STYLE_WORDS[p.style] || p.style)}` : ""} · ${p.width_px} dots${p.ink === "black_red" ? " · black + red roll" : ""}</div>
     <div class="row">${sw(p.stock_color)}<select class="small" data-p="color" aria-label="Label color for ${esc(p.name)}">${printOpts.colors.map((c) => `<option ${c === p.stock_color ? "selected" : ""}>${c}</option>`).join("")}</select>
       <button class="plain small" data-p="edit">Edit</button>
       <button class="plain small" data-p="preview">Test (preview)</button><button class="plain small" data-p="print">Test print</button>
@@ -508,12 +508,25 @@ $("#printerList").addEventListener("change", async (e) => {
 // /admin/printers/media: staff and Home admins only; both only listen or read). The printer is saved at the end
 // of "Name it", so the test print uses it, and the test print asks "Send this to the printer?" first. Nothing
 // prints by itself. Edit on a printer opens it again at "Which labels are in it?" with its values.
+// The first choice (staff and Home) is a printer this computer can already print to (SPEC §14, System printers):
+// Next Box lists the computer's own printers and what each said it has (GET /admin/printers/system: it only asks
+// CUPS, never adds a printer or prints), asks which paper is in it and how to print on it, then a name. Printers
+// the computer can see but can't print to yet show the one-time step that adds them, and Check again. The label
+// and receipt printers Next Box talks to itself are under "Other printers (advanced)".
 const PW_KINDS = [
   ["brother", "Brother label printer", "QL or PT series, like the QL-1110NWB"],
   ["other", "Another label printer", "Zebra, TSC, Munbyn, Dymo, Rollo, or a receipt printer"],
   ["paper", "A regular printer", "An inkjet or laser printer at home or work"],
   ["none", "I don't have one yet", "Use Next Box on screen for now"],
 ];
+const PW_SYSTEM = ["system", "A printer this computer can already print to (recommended)",
+                   "One in this computer's Settings → Printers: a label printer over AirPrint (like the QL-1110NWB), an inkjet or a laser"];
+// How a system printer makes its picture (printer.STYLES): id, name, what for.
+const PW_STYLES = [["thermal", "Black dots only", "A thermal label printer: sharp black text, pictures in dots"],
+                   ["gray", "Shades of gray", "An inkjet or laser printing in black"],
+                   ["color", "Color", "A color inkjet or laser"]];
+const PW_STYLE_WORDS = { thermal: "black dots", gray: "gray", color: "color" };
+const PW_SYS_MANY = 6;  // sizes shown before "More sizes"
 const PW_BRANDS = [
   ["zpl", "Zebra", "Or another printer that uses ZPL"],
   ["tspl", "TSC, Munbyn, iDPRT or Xprinter", "Most 4 × 6 in shipping-label printers"],
@@ -531,7 +544,7 @@ const PW_SIZES = [
 // Receipt paper: id, name, what for, the dots a 203 dpi head prints across it.
 const PW_PAPER = [["80", "80 mm (3 1/8 in) paper", "Most receipt printers", 576], ["58", "58 mm (2 1/4 in) paper", "Small receipt printers", 384]];
 const PW_MODELS = ["QL-1110NWB", "QL-1100", "QL-820NWB", "QL-810W", "QL-800", "QL-700"];
-const PW_STEP = { kind: 1, brand: 1, find: 2, model: 3, labels: 3, size: 3, name: 4, try: 5, trouble: 5, fix: 5, done: 5 };
+const PW_STEP = { kind: 1, brand: 1, find: 2, system: 2, model: 3, labels: 3, size: 3, sysmedia: 3, name: 4, try: 5, trouble: 5, fix: 5, done: 5 };
 // What "Find your printer" calls the kind picked in step 1 (one, several).
 const PW_KIND_WORDS = { brother_ql: ["Brother label printer", "Brother label printers"], zpl: ["Zebra printer", "Zebra printers"],
                         tspl: ["label printer of that kind", "label printers of that kind"], escpos: ["receipt printer", "receipt printers"] };
@@ -562,13 +575,15 @@ async function openPrinterSetup({ from = "", printer: p = null } = {}) {
   pwiz = { from, step: "kind", back: [], kind: "", driver: "", found: null, searching: false, why: "", pick: "", typed: "",
            model: "", read: null, choosing: false, label: "", size: "", dots: 0, dpi: 203, heightMm: 0, name: "",
            color: "white", ink: "black", usual: false, pid: "", first: !printOpts.printers.length, dirty: false,
-           tested: null, fix: "", foundName: "", opener: document.activeElement, run: (openPrinterSetup.n = (openPrinterSetup.n || 0) + 1) };
+           tested: null, fix: "", foundName: "", opener: document.activeElement, run: (openPrinterSetup.n = (openPrinterSetup.n || 0) + 1),
+           sys: null, sysLoading: false, queue: "", caps: null, capsWhy: "", media: "", style: "" };
   if (p) {  // Edit: its values, at "Which labels are in it?" (Back goes to Find your printer)
-    Object.assign(pwiz, { pid: p.id, kind: p.driver === "brother_ql" ? "brother" : "other", driver: p.driver, typed: p.address,
+    Object.assign(pwiz, { pid: p.id, kind: p.driver === "brother_ql" ? "brother" : p.driver === "system" ? "system" : "other", driver: p.driver, typed: p.address,
                           model: p.model || "", label: p.label || "", name: p.name, color: p.stock_color, ink: p.ink || "black",
                           dots: p.width_px, dpi: p.dpi || 203, heightMm: p.label_height_mm || 0, back: ["kind", "find"],
                           size: p.driver === "brother_ql" ? "" : pwSizeOf(p),
-                          step: p.driver === "brother_ql" ? "labels" : p.driver === "cups" ? "name" : "size" });
+                          step: p.driver === "brother_ql" ? "labels" : p.driver === "system" ? "sysmedia" : p.driver === "cups" ? "name" : "size" });
+    if (p.driver === "system") Object.assign(pwiz, { back: ["kind", "system"], queue: p.queue || p.address, media: p.media || "", style: p.style || "" });
   }
   if (!$("#pwDialog").open) $("#pwDialog").showModal();
   pwDraw();
@@ -585,8 +600,8 @@ function pwDraw() {
   $("#pwBack").hidden = !pwiz.back.length;
   $("#pwNext").hidden = false;
   $("#pwNext").textContent = "Next";
-  ({ kind: pwKind, brand: pwBrand, paper: pwPaper, none: pwNone, find: pwFind, model: pwModel, labels: pwLabels,
-     size: pwSize, name: pwName, try: pwTry, trouble: pwTrouble, fix: pwFix, done: pwDone })[s]();
+  ({ kind: pwKind, brand: pwBrand, paper: pwPaper, none: pwNone, find: pwFind, system: pwSystem, sysmedia: pwSysMedia,
+     model: pwModel, labels: pwLabels, size: pwSize, name: pwName, try: pwTry, trouble: pwTrouble, fix: pwFix, done: pwDone })[s]();
   $("#pwNav").hidden = $("#pwBack").hidden && $("#pwNext").hidden;  // no empty bar at the bottom
   $("#pwTitle").focus();
 }
@@ -600,7 +615,15 @@ const PW_ADVANCED = `<p class="muted">Know every detail already? <button type="b
 
 function pwKind() {
   pwHead("What kind of printer?", "Pick the closest.");
-  $("#pwBody").innerHTML = pwCards(PW_KINDS, pwiz.kind, "pw-kind") + PW_ADVANCED;
+  if (!pwCanLook()) {  // a household outside Home: the Next Box computer's own printers aren't theirs
+    $("#pwBody").innerHTML = pwCards(PW_KINDS, pwiz.kind, "pw-kind") + PW_ADVANCED;
+  } else {
+    const label = PW_KINDS.filter(([k]) => k === "brother" || k === "other"), rest = PW_KINDS.filter((x) => !label.includes(x));
+    $("#pwBody").innerHTML = pwCards([PW_SYSTEM], pwiz.kind, "pw-kind") + pwCards(rest, pwiz.kind, "pw-kind")
+      + `<details id="pwOtherKinds"${label.some(([k]) => k === pwiz.kind) ? " open" : ""}><summary>Other printers (advanced)</summary>
+         <p class="muted">Label and receipt printers Next Box talks to by itself, without this computer's printer settings.</p>
+         ${pwCards(label, pwiz.kind, "pw-kind")}</details>` + PW_ADVANCED;
+  }
   $("#pwNext").hidden = true;
 }
 function pwBrand() {
@@ -621,6 +644,133 @@ function pwNone() {
   $("#pwBody").innerHTML = `<p>Every label shows on screen first. To print one anyway:</p>` + PW_PAPER_HOW
     + `<p class="muted">Or tap <b>Save label image</b> to keep a picture of it. Got a label printer? Come back to Settings → Printers &amp; label colors → Add a printer.</p>`;
   $("#pwNext").textContent = "Done";
+}
+
+// Step 2, a printer this computer can already print to: the computer's own printers (CUPS queues), asked once on
+// arrival and again on Check again. Only asks: adding a printer CUPS can see is the person's one-time step.
+const sysPaperWords = (p) => (p.media_roll || !p.media_h_mm ? `${+p.media_w_mm} mm roll` : `${+p.media_w_mm} × ${+p.media_h_mm} mm`);
+const PW_SYS_HOW = { ipp: "on the network", ipps: "on the network", dnssd: "on the network (AirPrint)", usb: "plugged in by USB" };
+function pwSysSays(caps) {  // "62 mm roll, 62 × 100 mm and 2 more · black only"
+  const names = caps.media.map((m) => m.label.replace(/ \(each label as long as it needs\)$/, ""));
+  const some = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+  return `${some || "no paper sizes given"} · ${caps.color ? "color" : "black only"}`;
+}
+function pwSystem() {
+  pwHead("Pick the printer", "The printers this computer can already print to (its Settings → Printers).");
+  $("#pwBody").innerHTML = `<div id="pwSys" aria-live="polite"></div>
+    <div class="row"><button type="button" class="plain" data-pw="syscheck">Check again</button></div>`;
+  if (pwiz.sys === null && !pwiz.sysLoading) pwSysLoad(false);
+  else pwSysShow();
+}
+async function pwSysLoad(refresh) {
+  const run = pwiz.run;
+  Object.assign(pwiz, { sysLoading: true, sys: null });
+  pwSysShow();
+  let r;
+  try { r = await api(`/admin/printers/system${refresh ? "?refresh=1" : ""}`); }
+  catch (e) { r = { queues: [], can_be_added: [], why: errText(e) }; }
+  if (!pwiz || pwiz.run !== run) return;  // closed (or opened again) meanwhile
+  Object.assign(pwiz, { sysLoading: false, sys: r });
+  const usable = (r.queues || []).filter((q) => q.caps);
+  if (pwiz.queue && !usable.some((q) => q.name === pwiz.queue)) pwiz.queue = "";  // not there this time
+  if (!pwiz.queue && usable.length === 1) pwSysPick(usable[0].name, false);  // only one: picked for you
+  if (pwiz.step === "system") pwSysShow();
+}
+function pwSysPick(name, byHand = true) {
+  if (name !== pwiz.queue) Object.assign(pwiz, { caps: null, media: "", style: "" });  // another printer: its own sizes
+  pwiz.queue = name;
+  pwiz.foundName = name.replace(/_/g, " ").slice(0, 37);
+  if (byHand) pwiz.dirty = true;
+}
+function pwSysShow() {
+  const box = $("#pwSys");
+  if (!box) return;
+  $("#pwBody [data-pw=syscheck]")?.setAttribute("aria-disabled", String(!!pwiz.sysLoading));
+  if (pwiz.sysLoading) {
+    box.innerHTML = `<p><span class="spin" aria-hidden="true"></span>Asking this computer which printers it has…</p>`;
+    return;
+  }
+  const r = pwiz.sys || {}, qs = r.queues || [], add = r.can_be_added || [];
+  const row = (q) => {
+    const paused = !q.accepting || !q.enabled;
+    const say = !q.caps ? (q.why || "It didn't say which paper it takes.")
+      : paused ? `isn't taking jobs right now (on the Next Box computer: sudo cupsenable ${q.name} && sudo cupsaccept ${q.name})` : pwSysSays(q.caps);
+    return `<label class="jxopt${q.caps ? "" : " pwoff"}">
+      <input type="radio" name="pwSysQueue" value="${esc(q.name)}"${q.name === pwiz.queue ? " checked" : ""}${q.caps ? "" : " disabled"}>
+      <span><b>${esc(q.name)}</b>${q.default ? ` <span class="muted">(this computer's usual printer)</span>` : ""}<span class="muted">${esc(PW_SYS_HOW[q.kind] || "set up on this computer")} · ${esc(say)}</span></span></label>`;
+  };
+  const one = add.length === 1;
+  const adding = !add.length ? "" : `<div class="pwfix" id="pwSysAdd"><p><b>${one ? "1 printer" : `${add.length} printers`} on your network ${one ? "isn't" : "aren't"} set up on this computer yet.</b>
+      Add ${one ? "it" : "each one"} once, then tap Check again:</p>
+    <ol class="pwlist"><li>On the Next Box computer, open <b>Settings → Printers</b> and tap <b>Add</b>. Ubuntu finds ${one ? "it" : "them"} by itself.</li>
+      <li>Or type this in a terminal there:</li></ol>
+    ${add.map((a) => `<p><b>${esc(a.model)}</b></p><code class="pwcode">${esc(a.command)}</code>`).join("")}</div>`;
+  const usable = qs.filter((q) => q.caps);
+  const say = r.why ? r.why
+    : !qs.length ? (add.length ? "This computer can't print to any printer yet." : "This computer can't print to any printer yet, and none was found on the network. Switch the printer on, add it in Settings → Printers on the Next Box computer, then tap Check again.")
+    : `Found ${qs.length === 1 ? "1 printer" : `${qs.length} printers`} this computer can print to.${pwiz.queue || !usable.length ? "" : " Pick yours."}`;
+  box.innerHTML = `<p${qs.length && !r.why ? "" : ' class="pwnote"'}>${esc(say)}</p>`
+    + (qs.length ? `<fieldset class="jxopts pwfound"><legend class="sr-only">Printers on this computer</legend>${qs.map(row).join("")}</fieldset>` : "")
+    + adding
+    + `<p class="muted">Not listed, and not on the network? Go Back and open Other printers (advanced).</p>`;
+}
+function pwSysNext() {
+  const q = (pwiz.sys?.queues || []).find((x) => x.name === pwiz.queue && x.caps);
+  if (!q) { $("#pwMsg").textContent = "Pick a printer, or add one and tap Check again."; return $("#pwBody [name=pwSysQueue]:not([disabled])")?.focus(); }
+  pwiz.caps = q.caps;
+  pwGo("sysmedia");
+}
+
+// Step 3, a printer this computer can print to: which paper is in it and how to print on it, both picked for you
+// from what the printer said (its usual paper, else a roll, a label, then Letter or A4; color, else black dots for
+// labels and gray for paper). Edit asks the printer again first (GET /admin/printers/system/<name>).
+function pwSysMedia() {
+  pwHead("Paper and style", `What's in ${pwiz.queue || "the printer"}, and how to print on it.`);
+  $("#pwNext").hidden = true;
+  if (!pwiz.caps) {
+    if (pwiz.capsWhy) {
+      $("#pwBody").innerHTML = `<p class="pwnote">${esc(pwiz.capsWhy)}</p>
+        <div class="row"><button type="button" class="go" data-pw-goto="system">Pick the printer again</button></div>`;
+      return;
+    }
+    return pwSysReadCaps();
+  }
+  const caps = pwiz.caps;
+  if (!caps.media.some((m) => m.name === pwiz.media)) pwiz.media = caps.suggested_media;
+  if (!pwiz.style || (pwiz.style === "color" && !caps.color)) pwiz.style = caps.color ? caps.suggested_style : (caps.media.find((m) => m.name === pwiz.media)?.layout === "paper" ? "gray" : "thermal");
+  const kind = { roll: "Continuous roll", label: "One size of label", paper: "A sheet of paper" };
+  const radio = (m) => `<label class="jxopt"><input type="radio" name="pwSysMedia" value="${esc(m.name)}"${m.name === pwiz.media ? " checked" : ""}>
+    <span><b>${esc(m.label)}</b><span class="muted">${esc(kind[m.layout] || "")}${m.default ? " · the printer's usual" : ""}</span></span></label>`;
+  // Rolls and labels first (what the daily label fits best), then sheets; the rest under More sizes.
+  const order = [...caps.media.filter((m) => m.layout !== "paper"), ...caps.media.filter((m) => m.layout === "paper")];
+  const first = order.slice(0, PW_SYS_MANY), more = order.slice(PW_SYS_MANY);
+  const styles = PW_STYLES.filter(([v]) => v !== "color" || caps.color);
+  $("#pwNext").hidden = false;
+  $("#pwBody").innerHTML = `<div class="pwsays">Your printer says:<b>${esc(caps.media.length ? caps.media.map((m) => m.label.replace(/ \(each label as long as it needs\)$/, "")).slice(0, 4).join(", ") + (caps.media.length > 4 ? ` and ${caps.media.length - 4} more` : "") : "No paper sizes given")}</b>
+      <span>${caps.color ? "It prints in color." : "It prints black only."}</span></div>`
+    + (caps.media.length ? `<fieldset class="jxopts"><legend>Which paper is in it?</legend>${first.map(radio).join("")}
+      ${more.length ? `<details id="pwSysMore"${more.some((m) => m.name === pwiz.media) ? " open" : ""}><summary>More sizes</summary>${more.map(radio).join("")}</details>` : ""}</fieldset>`
+      : `<p class="pwnote">This printer didn't say which paper it takes, so Next Box can't print to it at the right size. Check it in Settings → Printers on the Next Box computer, or go Back and open Other printers (advanced).</p>`)
+    + `<fieldset class="jxopts"><legend>How should it print?</legend>${styles.map(([v, n, sub]) => `<label class="jxopt"><input type="radio" name="pwSysStyle" value="${v}"${v === pwiz.style ? " checked" : ""}>
+      <span><b>${esc(n)}</b><span class="muted">${esc(sub)}</span></span></label>`).join("")}</fieldset>`;
+  if (!caps.media.length) $("#pwNext").hidden = true;
+}
+async function pwSysReadCaps() {
+  const run = pwiz.run, queue = pwiz.queue;
+  $("#pwBody").innerHTML = `<p><span class="spin" aria-hidden="true"></span>Asking ${esc(queue)} which paper it has…</p>`;
+  let r = null, why = "";
+  try { r = await api(`/admin/printers/system/${encodeURIComponent(queue)}`); }
+  catch (e) { why = errText(e); }
+  if (!pwiz || pwiz.run !== run || pwiz.step !== "sysmedia") return;
+  Object.assign(pwiz, { caps: r?.caps || null, capsWhy: r?.caps ? "" : why || "It didn't say which paper it takes." });
+  pwDraw();
+}
+function pwSysMediaNext() {
+  const media = $("#pwBody [name=pwSysMedia]:checked")?.value, style = $("#pwBody [name=pwSysStyle]:checked")?.value;
+  if (!media) { $("#pwMsg").textContent = "Pick the paper that's in it."; return $("#pwBody [name=pwSysMedia]")?.focus(); }
+  if (!style) { $("#pwMsg").textContent = "Pick how it should print."; return $("#pwBody [name=pwSysStyle]")?.focus(); }
+  Object.assign(pwiz, { media, style });
+  pwGo("name");
 }
 
 // Step 2: find it. Next Box searches by itself (about 5 seconds); "Type its address" is always there.
@@ -837,7 +987,8 @@ function pwName() {
   pwHead("Name it", "So you can tell it apart from other printers.");
   const brand = pwBrother() ? (pwiz.model ? `Brother ${pwiz.model}` : "") : pwiz.foundName || "";
   if (!pwiz.name) {  // "Label printer" (or the model), and never the same name as another printer
-    const base = (pwiz.first || !brand ? "Label printer" : brand).slice(0, 37), taken = new Set(printOpts.printers.map((p) => p.name));
+    const sheet = pwiz.driver === "system" && pwiz.caps?.media.find((m) => m.name === pwiz.media)?.layout === "paper";
+    const base = (pwiz.first || !brand ? (sheet ? "Printer" : "Label printer") : brand).slice(0, 37), taken = new Set(printOpts.printers.map((p) => p.name));
     let n = 1;
     pwiz.name = base;
     while (taken.has(pwiz.name)) pwiz.name = `${base} ${++n}`;
@@ -869,6 +1020,8 @@ async function pwSave() {
   if (pwBrother()) {
     Object.assign(body, { model: pwiz.model, label: pwiz.label,
                           width_px: printOpts.drivers.brother_ql.labels.find((l) => l.id === pwiz.label)?.width || 696 });
+  } else if (pwiz.driver === "system") {  // what the printer said it has; the sizes and dots are worked out from it
+    Object.assign(body, { queue: pwiz.queue, address: pwiz.queue, media: pwiz.media, style: pwiz.style });
   } else if (pwiz.driver !== "cups") {
     Object.assign(body, { width_px: pwiz.dots, dpi: pwiz.dpi, label_height_mm: pwiz.heightMm || 0 });
   }
@@ -963,9 +1116,14 @@ function pwTrouble() {
                 ["nothing", "Nothing happened", "No sound, no label"], ["wrong", "It printed, but it looks wrong", "Cut off, too small, or blank labels"]];
   $("#pwBody").innerHTML = pwCards(opts, "", "pw-trouble");
 }
+// A printer this computer prints to: the computer's own printer settings, or the paper picked.
+const PW_SYS_FIX = {
+  nothing: ["It didn't get the label", "Check the printer is switched on and has paper in it. On the Next Box computer, open Settings → Printers: it should say it's ready, and its own test page should print from there. Then pick it again.", "Pick the printer again", "system"],
+  wrong: ["Let's check the paper", "When the label is cut off, too small, or comes out on the wrong size, the paper picked in Next Box doesn't match what's in the printer.", "Check the paper", "sysmedia"],
+};
 function pwFix() {
   const cups = pwiz.driver === "cups", size = pwBrother() ? "labels" : cups ? "find" : "size";
-  const say = {
+  const say = pwiz.driver === "system" ? PW_SYS_FIX[pwiz.fix] : {
     red: ["The labels may not match", "A flashing red light usually means the roll in it isn't the size Next Box sent. Switch the printer off and on to clear the light. Then check which labels are in it.", "Check the labels", "labels"],
     nothing: ["It didn't get the label", cups ? "Check the printer is switched on, and that its name is exactly as this computer shows it."
       : "The printer may be asleep or switched off, or the address may be wrong. Switch it on and wait for a steady light. Then find it again.", cups ? "Check the name" : "Find it again", "find"],
@@ -988,9 +1146,9 @@ $("#pwBody").addEventListener("click", (e) => {
   if (!t || !pwiz || t.getAttribute("aria-disabled") === "true") return;
   const d = t.dataset;
   if (d.pwKind) {
-    if (pwiz.kind !== d.pwKind) Object.assign(pwiz, { driver: d.pwKind === "brother" ? "brother_ql" : "", pick: "", read: null, model: "" });
+    if (pwiz.kind !== d.pwKind) Object.assign(pwiz, { driver: d.pwKind === "brother" ? "brother_ql" : d.pwKind === "system" ? "system" : "", pick: "", read: null, model: "" });
     pwiz.kind = d.pwKind; pwiz.dirty = true;
-    return pwGo({ brother: "find", other: "brand", paper: "paper", none: "none" }[d.pwKind]);
+    return pwGo({ system: "system", brother: "find", other: "brand", paper: "paper", none: "none" }[d.pwKind]);
   }
   if (d.pwBrand) {
     if (pwiz.driver !== d.pwBrand) Object.assign(pwiz, { pick: "", size: "", model: "" });
@@ -1004,10 +1162,13 @@ $("#pwBody").addEventListener("click", (e) => {
   if (d.pwGoto) {  // from the troubleshooter: look again, then Save changes and Try it again
     if (d.pwGoto === "find") Object.assign(pwiz, { found: null, read: null });
     if (d.pwGoto === "labels") Object.assign(pwiz, { read: null, choosing: false });
+    if (d.pwGoto === "system") Object.assign(pwiz, { sys: null, caps: null, capsWhy: "" });  // ask the computer again
+    if (d.pwGoto === "sysmedia") Object.assign(pwiz, { caps: null, capsWhy: "" });          // and the printer's paper
     return pwGo(d.pwGoto);
   }
   const act = d.pw;
   if (act === "search") return pwSearch();
+  if (act === "syscheck") return pwSysLoad(true);
   if (act === "use") return pwUse(pwiz.read.label);
   if (act === "choose") { pwiz.choosing = true; return pwDraw(); }
   if (act === "ownsize") return pwOwnSize();
@@ -1030,6 +1191,9 @@ $("#pwBody").addEventListener("click", (e) => {
 $("#pwBody").addEventListener("change", (e) => {
   if (!pwiz) return;
   if (e.target.name === "pwFound") { pwPick(e.target.value); $("#pwMsg").textContent = ""; }
+  else if (e.target.name === "pwSysQueue") { pwSysPick(e.target.value); $("#pwMsg").textContent = ""; }
+  else if (e.target.name === "pwSysMedia") { Object.assign(pwiz, { media: e.target.value, dirty: true }); $("#pwMsg").textContent = ""; }
+  else if (e.target.name === "pwSysStyle") { Object.assign(pwiz, { style: e.target.value, dirty: true }); $("#pwMsg").textContent = ""; }
   else if (e.target.name === "pwLabel") { pwiz.dirty = true; $("#pwMsg").textContent = ""; }
   else if (e.target.id === "pwModelAll") pwSetModel(e.target.value);
 });
@@ -1045,6 +1209,8 @@ $("#pwNext").onclick = () => hold($("#pwNext"), async () => {
   const s = pwiz.step;
   if (s === "paper" || s === "none") return pwFinish();
   if (s === "find") return pwFindNext();
+  if (s === "system") return pwSysNext();
+  if (s === "sysmedia") return pwSysMediaNext();
   if (s === "labels") {
     const picked = $("#pwBody [name=pwLabel]:checked")?.value;
     if (!picked) {
@@ -2129,11 +2295,11 @@ $("#pwForm").onsubmit = async (e) => {
     await api("/auth/password", { method: "POST", json: { current: $("#pwCur").value, new: $("#pwNew").value } });
     $("#pwCur").value = $("#pwNew").value = "";
     resetShow();
-    $("#pwMsg").textContent = "Changed. Your other devices were signed out."; $("#pwMsg").className = "muted";
+    $("#pwChangeMsg").textContent = "Changed. Your other devices were signed out."; $("#pwChangeMsg").className = "muted";
     loadSessions();
-  } catch (err) { $("#pwMsg").textContent = errText(err); $("#pwMsg").className = "err"; }
+  } catch (err) { $("#pwChangeMsg").textContent = errText(err); $("#pwChangeMsg").className = "err"; }
 };
-$("#pwForm").addEventListener("input", () => { $("#pwMsg").textContent = ""; });
+$("#pwForm").addEventListener("input", () => { $("#pwChangeMsg").textContent = ""; });
 
 // "Safari on iPhone", "Chrome on Windows", "Next Box app": enough to recognise a lost phone.
 function deviceName(agent) {
@@ -4735,7 +4901,7 @@ function ticketHtml(d) {
     <div><span class="muted">${esc(what)} #${esc(t.id)}${t.dry_run ? " (preview)" : ""}</span>
       <span class="jtacts"><a class="btnlink plain small" href="/printed/${encodeURIComponent(t.id)}/pdf?paper=${esc(size)}" target="_blank" rel="noopener"
          aria-label="Print ticket #${esc(t.id)} on paper">Print on paper</a>
-      ${saveImageLink(t.id, "btnlink plain small")}</span></div></div>`;
+      ${saveImageLink(t.id, "btnlink plain small")}${deviceLink(t.id, "btnlink plain small")}</span></div></div>`;
 }
 
 function fitText(t) { t.style.height = "auto"; t.style.height = (t.scrollHeight + 4) + "px"; }
@@ -5628,11 +5794,21 @@ document.addEventListener("click", (e) => {
 // ---------------------------------------------------------------- print on paper (any printer)
 const PAPERS =[["letter", "Letter"], ["a4", "A4"], ["a5", "A5"], ["half_letter", "Half letter"]];
 function paperButton(id) {
-  const size = me?.prefs?.paper_size || "letter";
-  return `<div class="row paperrow"><a class="go small" style="text-decoration:none" data-paper-link href="/printed/${encodeURIComponent(id)}/pdf?paper=${size}" target="_blank" rel="noopener">Print on paper</a>
+  const size = me?.prefs?.paper_size || "letter", away = hosted();  // hosted: printing from this device is the way
+  return `<div class="row paperrow">${away ? deviceLink(id, "go small") : ""}<a class="${away ? "plain" : "go"} small" style="text-decoration:none" data-paper-link href="/printed/${encodeURIComponent(id)}/pdf?paper=${size}" target="_blank" rel="noopener">Print on paper</a>
     <select data-paper aria-label="Paper size">${PAPERS.map(([v, n]) => `<option value="${v}"${v === size ? " selected" : ""}>${n}</option>`).join("")}</select>
-    ${saveImageLink(id, "plain small")}
-    <span class="muted">Any printer: opens a page, then use your phone's or computer's Print.</span></div>`;
+    ${saveImageLink(id, "plain small")}${away ? "" : deviceLink(id, "plain small")}
+    <span class="muted">${away ? DEVICE_HOW : "Any printer: opens a page, then use your phone's or computer's Print."}</span></div>`;
+}
+// Print from this device: the ticket as a PDF at its label's own size (GET /printed/<id>/pdf?fit=label: the size of
+// the printer it was made for, else a 62 mm roll), for the phone's or computer's own Print (AirPrint, Mopria) to a
+// label printer, at the right size. It only opens a page: the person prints it. Hosted, it's the main print button.
+// A friend's note passes its own: /notes/<id>/paper.pdf?fit=label.
+const DEVICE_HOW = "Print from this device opens the label at its own size: use your phone's or computer's Print to send it to your label printer (AirPrint or Mopria). Print on paper puts it on a page for any printer.";
+function deviceLink(id, cls, note = false) {
+  const q = encodeURIComponent(id), href = note ? `/notes/${q}/paper.pdf?fit=label` : `/printed/${q}/pdf?fit=label`;
+  return `<a class="${cls}" style="text-decoration:none" data-device-link href="${href}" target="_blank" rel="noopener"
+    aria-label="Print from this device: ${note ? "this note" : `ticket #${esc(id)}`} at its label's size">Print from this device</a>`;
 }
 // Save label image: the ticket's picture as a file (stickers: all of them in one tall image), to open in a label
 // printer's own app (like Brother iPrint&Label) or print. Only a download: it never prints anything.
@@ -6849,12 +7025,12 @@ async function frPreview() {
 // Why it can only be a preview: Next Box can't print here (applyDry), or the person ticked Preview only.
 const frPrintWhy = () => ($("#dry").dataset.forced ? $("#dryWhy").textContent
   : $("#dry").checked ? "you ticked the box at the top of My list and Print." : "");
-function frPaperRow(id, main) {  // main: paper is the way to print it here (the blue button)
-  const size = me?.prefs?.paper_size || "letter", q = encodeURIComponent(id);
-  return `<div class="row paperrow"><a class="${main ? "go" : "plain"} small" style="text-decoration:none" data-paper-link href="/notes/${q}/paper.pdf?paper=${esc(size)}" target="_blank" rel="noopener">Print on paper</a>
+function frPaperRow(id, main) {  // main: paper is the way to print it here (the blue button; hosted: this device's)
+  const size = me?.prefs?.paper_size || "letter", q = encodeURIComponent(id), away = main && hosted();
+  return `<div class="row paperrow">${away ? deviceLink(id, "go small", true) : ""}<a class="${main && !away ? "go" : "plain"} small" style="text-decoration:none" data-paper-link href="/notes/${q}/paper.pdf?paper=${esc(size)}" target="_blank" rel="noopener">Print on paper</a>
     <select data-paper aria-label="Paper size">${PAPERS.map(([v, nm]) => `<option value="${v}"${v === size ? " selected" : ""}>${nm}</option>`).join("")}</select>
-    ${saveImageLink(id, "plain small", true)}
-    <span class="muted">Any printer: Print on paper opens a page, then use your phone's or computer's Print. Save label image keeps the picture, for a label printer's own app.</span></div>`;
+    ${saveImageLink(id, "plain small", true)}${away ? "" : deviceLink(id, "plain small", true)}
+    <span class="muted">Any printer: Print on paper opens a page, then use your phone's or computer's Print. Print from this device opens the label at its own size, for a label printer (AirPrint or Mopria). Save label image keeps the picture, for a label printer's own app.</span></div>`;
 }
 function frPrintOpen(n, opener) {
   frPrintNote = n; frPrintOpener = opener;

@@ -9,7 +9,11 @@ computer or touch anything real:
 - its own SQLite file in a temporary folder (DATABASE_URL is ignored), deleted when it stops;
 - the real .env is never read (NEXTBOX_ENV_FILE points at a file that doesn't exist);
 - the superadmin's update check is pointed at a closed port on this computer, so it fails at once instead of
-  asking GitHub.
+  asking GitHub;
+- this computer's printers (CUPS) are stand-ins too (`FakeCups` below): Set up a printer lists a pretend Brother
+  QL-1110NWB over AirPrint and an office printer, plus a Canon that can be added. Nothing asks the real CUPS: no
+  lpstat, lpoptions, driverless, and never lp or lpadmin. printer._send_raster refuses as well, in case a print
+  ever got past the dry run.
 Two ways to run it (the suite runs both, see playwright.config.js):
   serve.py            a Next Box at home (the usual words: "Add a printer" for admins, previews until a printer is added)
   serve.py --hosted   a Next Box at a hosting company (NEXTBOX_HOSTED=1, SPEC §35: no printer anywhere, the hosted
@@ -38,6 +42,53 @@ TEST_KEY = "browser-tests-only"
 HOSTING = "Testhost Hosting"
 # What the stand-in read-back says about every photo: the first row is ticked done, and it's sure.
 FAKE_ROWS = [{"row": 1, "mark": "done", "confidence": 0.97}]
+
+# What the stand-in CUPS says (the same shapes as tests/test_sysprint.py's, from Ubuntu with a Brother QL-1110NWB
+# over AirPrint): two printers this computer can print to, and one on the network it can't yet.
+CUPS_QUEUES = "Brother_QL_1110NWB\nHP_OfficeJet_Pro_9010\n"
+CUPS_STATUS = """\
+printer Brother_QL_1110NWB is idle.  enabled since Tue 29 Dec 2026 08:01:12 PM UTC
+printer HP_OfficeJet_Pro_9010 is idle.  enabled since Tue 29 Dec 2026 07:55:40 PM UTC
+device for Brother_QL_1110NWB: dnssd://Brother%20QL-1110NWB._ipp._tcp.local/
+device for HP_OfficeJet_Pro_9010: ipps://192.168.1.40:631/ipp/print
+Brother_QL_1110NWB accepting requests since Tue 29 Dec 2026 08:01:12 PM UTC
+HP_OfficeJet_Pro_9010 accepting requests since Tue 29 Dec 2026 07:55:40 PM UTC
+"""
+CUPS_CAPS = {
+    "Brother_QL_1110NWB": ("PageSize/Media Size: *roll_max_62x1000mm oe_62x100mm oe_29x90mm roll_min_12x25.4mm "
+                           "Custom.WIDTHxHEIGHT\nColorModel/Output Mode: *Gray\nResolution/Resolution: *300dpi\n"),
+    "HP_OfficeJet_Pro_9010": ("PageSize/Media Size: *Letter Legal A4 A5 Custom.WIDTHxHEIGHT\n"
+                              "ColorModel/Color Mode: *RGB Gray\nResolution/Resolution: 300dpi *600dpi\n"),
+}
+CUPS_FOUND = "ipps://Canon%20TS6300%20series._ipps._tcp.local/\n"
+NEVER_RUN = ("lp", "lpr", "lpadmin", "cupsaccept", "cupsenable")  # sending, adding or changing a printer
+
+
+def fake_cups(argv: list[str], timeout: float, data: bytes | None = None):
+    """Stands in for sysprint._run: what lpstat, lpoptions and driverless would say. Anything that would print,
+    add a printer or change one is refused (Set up a printer only ever asks)."""
+    import subprocess
+    from nextbox import sysprint
+    if argv[0] in NEVER_RUN:
+        raise sysprint.SysPrintError("the browser tests never print, add or change a printer")
+
+    def say(out: str = "", code: int = 0, err: str = "") -> subprocess.CompletedProcess:
+        return subprocess.CompletedProcess(argv, code, out.encode(), err.encode())
+    flags = argv[1:]
+    if argv[0] == "lpstat":
+        return say({"-e": CUPS_QUEUES, "-p -v -a": CUPS_STATUS, "-d": "system default destination: Brother_QL_1110NWB\n",
+                    "-r": "scheduler is running\n"}.get(" ".join(flags), ""))
+    if argv[0] == "lpoptions" and flags[:1] == ["-p"] and flags[1:2] and flags[1] in CUPS_CAPS:
+        return say(CUPS_CAPS[flags[1]])
+    if argv[0] == "lpoptions":
+        return say(code=1, err="lpoptions: Unknown printer or class.")
+    if argv[0] == "driverless":
+        return say(CUPS_FOUND)
+    raise sysprint.NoCups(f"`{argv[0]}` isn't installed")
+
+
+def refuse_to_print(img, target) -> None:
+    raise RuntimeError("the browser tests never print")
 
 
 def hosted_asked(argv: list[str] | None = None) -> bool:
@@ -79,9 +130,11 @@ def prepare(data_dir: Path, hosted: bool = False) -> None:
     # already tomorrow in UTC).
     os.environ["TZ"] = "America/New_York"
     time.tzset()
-    from nextbox import server
+    from nextbox import printer, server, sysprint
     from nextbox.auth import Accounts
     server.UPDATE_URL = "http://127.0.0.1:9/never-asked"  # a closed port here, not GitHub
+    sysprint._run = fake_cups               # this computer's printers are stand-ins (hosted never asks anyway)
+    printer._send_raster = refuse_to_print  # and nothing reaches a printer, even past the dry run
     accounts = Accounts(data_dir)
     people = {k: v for k, v in json.loads((HERE / "accounts.json").read_text()).items() if not k.startswith("_")}
     for name, who in people.items():

@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text as sql_text
 
 from . import coach as coaching
-from . import discover, jobs, local_ai, printer, quiz, render, scan, upkeep
+from . import discover, jobs, local_ai, printer, quiz, render, scan, sysprint, upkeep
 from . import friends as friendship
 from . import marks as mark_styles
 from .auth import INVITE_REQUIRED, PREF_HINTS, ROLES, Accounts, AuthError, default_prefs, rank
@@ -1922,6 +1922,24 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
         return Response(data, media_type="application/pdf",
                         headers={"Content-Disposition": f'inline; filename="next-box-{label_id}.pdf"', **PRIVATE})
 
+    def _exact_size_pdf(pictures: list, width_mm: float, height_mm: float, code: str = "") -> bytes:
+        """Pictures as one PDF exactly a label's size (printer.exact_pdf, as a system printer gets it): `width_mm`
+        by each picture's own length (height_mm 0: a roll), or one page per `width_mm` × `height_mm` label."""
+        from PIL import Image
+        if not 10 <= width_mm <= 330 or not (height_mm == 0 or 10 <= height_mm <= 1200):
+            raise HTTPException(400, "width_mm is 10 to 330, height_mm 0 (a roll) or 10 to 1200")
+        cfg = printer.PrinterConfig(id="pdf", name="PDF", driver="system", address="pdf", width_px=0, dpi=300,
+                                    media="pdf", media_w_mm=width_mm, media_h_mm=height_mm,
+                                    media_roll=not height_mm, style="gray")
+        cfg.width_px = printer.drawing_width(cfg)
+        fitted = []
+        for p in pictures:
+            img = p.convert("L")
+            if printer.media_layout(cfg) != "paper" and img.width != cfg.width_px:
+                img = img.resize((cfg.width_px, max(1, round(img.height * cfg.width_px / img.width))), Image.LANCZOS)
+            fitted.append(printer.with_code(img, code) if code else img)
+        return printer.exact_pdf(fitted, cfg)
+
     def _label_pdf(caller: Caller, label_id: str, rec: dict, png: bytes, width_mm: float, height_mm: float):
         """The ticket as a PDF at exactly its label's size (printer.exact_pdf, as a system printer gets it)."""
         from PIL import Image
@@ -1937,19 +1955,8 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                 if spec is not None:
                     width_mm = float(spec.tape_size[0])
                     height_mm = height_mm or float(spec.tape_size[1] or 0)
-        if not 10 <= width_mm <= 330 or not (height_mm == 0 or 10 <= height_mm <= 1200):
-            raise HTTPException(400, "width_mm is 10 to 330, height_mm 0 (a roll) or 10 to 1200")
-        cfg = printer.PrinterConfig(id="pdf", name="PDF", driver="system", address="pdf", width_px=0, dpi=300,
-                                    media="pdf", media_w_mm=width_mm, media_h_mm=height_mm,
-                                    media_roll=not height_mm, style="gray")
-        cfg.width_px = printer.drawing_width(cfg)
-        fitted = []
-        for p in ctx.store.get_parts(label_id) or [Image.open(_io.BytesIO(png))]:
-            img = p.convert("L")
-            if printer.media_layout(cfg) != "paper" and img.width != cfg.width_px:
-                img = img.resize((cfg.width_px, max(1, round(img.height * cfg.width_px / img.width))), Image.LANCZOS)
-            fitted.append(printer.with_code(img, label_id))
-        data = printer.exact_pdf(fitted, cfg)
+        data = _exact_size_pdf(ctx.store.get_parts(label_id) or [Image.open(_io.BytesIO(png))], width_mm,
+                               height_mm, code=label_id)
         events.log(caller.name, "print_paper", detail={"id": label_id, "paper": "label"})
         return Response(data, media_type="application/pdf",
                         headers={"Content-Disposition": f'inline; filename="next-box-{label_id}-label.pdf"', **PRIVATE})
@@ -2786,9 +2793,23 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
                         headers={"Content-Disposition": f'{how}; filename="next-box-note-{note_id}.png"', **PRIVATE})
 
     @app.get("/notes/{note_id}/paper.pdf")
-    def note_paper(note_id: str, paper: str = "", caller: Caller = Depends(person)):
-        """Print on paper: the note's label on a page, for any printer (from your own device)."""
+    def note_paper(note_id: str, paper: str = "", fit: str = "", width_mm: float = 62, height_mm: float = 0,
+                   caller: Caller = Depends(person)):
+        """Print on paper: the note's label on a page, for any printer (from your own device). `fit=label`: Print
+        from this device, a PDF at the label's own size (62 mm by the note's length unless `width_mm`/`height_mm`
+        say), for a phone's print dialog (AirPrint, Mopria). Either way nothing is sent to a printer."""
         from . import paper as paper_pdf
+        if fit and fit != "label":
+            raise HTTPException(400, "fit is label (or leave it out for paper)")
+        if fit:
+            row = _privately(caller, "note_paper", _notes(caller).get, note_id)
+            with render.reading_font(bool(caller.prefs.get("reading_mode"))):
+                img = render.finalize(_note_draw(row)(render.WIDTH, None), render.WIDTH)
+            data = _exact_size_pdf([img], width_mm, height_mm)
+            events.log(caller.name, "note_paper", detail={"paper": "label"}, household=caller.household)
+            return Response(data, media_type="application/pdf",
+                            headers={"Content-Disposition": f'inline; filename="next-box-note-{note_id}-label.pdf"',
+                                     **PRIVATE})
         size = paper or caller.prefs.get("paper_size", "letter")
         if size not in paper_pdf.PAGES:
             raise HTTPException(400, "paper is letter, a4, a5 or half_letter")
@@ -2907,6 +2928,55 @@ def create_app(ctx: Context, vision: scan.VisionFn | None = None,
             raise HTTPException(400, str(exc)) from exc
         audit(caller, "printer_media", read=out["read"], label=out["label"])
         return out
+
+    # Set up a printer → "A printer this computer can already print to": the CUPS queues on the Next Box computer,
+    # what each printer said it has (its paper sizes, color or black only), and the ones CUPS can see with no queue
+    # yet, each with the one-time command that adds it. Only asks CUPS (lpstat, lpoptions, driverless): it never
+    # runs that command, never adds or changes a queue, never prints. Who may look is the same as discovery's.
+    def _system_entry(q: "sysprint.Queue") -> dict:
+        entry = q.public()
+        try:
+            entry["caps"], entry["why"] = sysprint.summary(sysprint.capabilities(q.name)), ""
+        except sysprint.SysPrintError as exc:
+            entry["caps"], entry["why"] = None, str(exc)
+        return entry
+
+    @app.get("/admin/printers/system")
+    def system_printers(refresh: bool = False, caller: Caller = Depends(admin_only)):
+        _may_look(caller)
+        if refresh:  # Check again: a printer's sizes change when its roll does
+            sysprint.forget_capabilities()
+        try:
+            queues = sysprint.list_queues()
+        except sysprint.SysPrintError as exc:
+            audit(caller, "printer_system", queues=0, addable=0)
+            return {"queues": [], "can_be_added": [], "why": str(exc)}
+        listed = [_system_entry(q) for q in queues]
+        try:
+            found = sysprint.addable(queues)
+        except sysprint.SysPrintError:
+            found = []  # the network search timed out: the queues are still worth showing
+        audit(caller, "printer_system", queues=len(listed), addable=len(found))
+        return {"queues": listed, "can_be_added": [a.public() for a in found], "why": ""}
+
+    @app.get("/admin/printers/system/{queue}")
+    def system_printer(queue: str, caller: Caller = Depends(admin_only)):
+        """One queue's capabilities, read again (Edit on a system printer: its sizes as they are now)."""
+        _may_look(caller)
+        if not sysprint.valid_queue_name(queue):
+            raise HTTPException(400, sysprint.BAD_QUEUE)
+        try:
+            q = next((q for q in sysprint.list_queues() if q.name == queue), None)
+        except sysprint.SysPrintError as exc:
+            raise HTTPException(503, str(exc)) from None
+        if q is None:
+            raise HTTPException(404, f"This computer has no printer named {queue}. Add it once in Ubuntu Settings → "
+                                     "Printers, then Check again.")
+        try:
+            caps = sysprint.capabilities(queue, refresh=True)
+        except sysprint.SysPrintError as exc:
+            raise HTTPException(503, str(exc)) from None
+        return {**q.public(), "caps": sysprint.summary(caps), "why": ""}
 
     @app.post("/admin/printers")
     def add_printer(body: PrinterBody, caller: Caller = Depends(admin_only)):

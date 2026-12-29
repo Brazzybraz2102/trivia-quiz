@@ -220,9 +220,12 @@ scripts/hotkey.sh '<Super><Shift>t'             # then for real
   .venv/bin/nextbox printers system --caps Brother_QL_1110NWB    # everything it says it can do
   ```
   Both only ask; nothing prints. A printer it can see but that isn't added yet is listed with the one
-  command that adds it (`lpadmin -p … -E -v … -m everywhere`), for you to run if you like. Then pick it in
-  Next Box (Admin → Printers, the Advanced form: kind "A printer set up on this computer", its name as the
-  address); the label size comes from the printer. Each label goes to it as a PDF of exactly the label's size
+  command that adds it (`lpadmin -p … -E -v … -m everywhere`), for you to run if you like. Then in Next Box,
+  **Add a printer → A printer this computer can already print to (recommended)**: pick it from the list, check
+  the paper and style it picked from what the printer said (a 62 mm roll, a label size or Letter/A4; black
+  dots, gray or color), name it, and try the test print (it asks first). The label size comes from the printer.
+  Every ticket also has **Print from this device**: the label as a PDF at its own size, for your phone's or
+  computer's Print (AirPrint, Mopria) straight to the label printer; on a hosted Next Box that's the way to print. Each label goes to it as a PDF of exactly the label's size
   (62 mm × as long as the ticket on a continuous roll, 62 × 100 mm on die-cut labels, the whole page on Letter
   or A4), never scaled, and black-only label printers get sharp black dots (text crisp, photos dithered).
   `nextbox doctor` says whether Ubuntu's printing is running and if the printer stopped taking jobs.

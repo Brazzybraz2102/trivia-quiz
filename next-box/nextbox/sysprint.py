@@ -417,6 +417,59 @@ def forget_capabilities() -> None:
     _caps_cache.clear()
 
 
+# --- what the walkthrough shows (Admin → Printers → Set up a printer, GET /admin/printers/system) ---------------
+PAPER_MIN_MM = 120.0  # = printer.PAPER_MIN_MM: a sheet at least this wide is paper (Letter, A4, A5)
+SHEET_ORDER = ("letter", "a4")  # with no default and no roll or label: the sheets a ticket fits best on
+
+
+def media_layout(m: Media) -> str:
+    """A media size as the walkthrough groups it: "roll" (continuous), "label" (one size) or "paper"."""
+    if m.roll or not m.height_mm:
+        return "roll"
+    return "paper" if min(m.width_mm, m.height_mm) >= PAPER_MIN_MM else "label"
+
+
+def suggest_media(caps: Capabilities) -> str:
+    """The paper the walkthrough picks first: the printer's own default (what it says is in it), else what fits the
+    daily label best: a continuous roll, a one-size label, then Letter or A4."""
+    if caps.default_media and caps.find(caps.default_media):
+        return caps.default_media
+    for layout in ("roll", "label"):
+        m = next((m for m in caps.media if media_layout(m) == layout), None)
+        if m is not None:
+            return m.name
+    for name in SHEET_ORDER:
+        m = next((m for m in caps.media if m.name.lower() == name or m.name.lower().startswith(f"na_{name}_")
+                  or m.name.lower().startswith(f"iso_{name}_")), None)
+        if m is not None:
+            return m.name
+    return caps.media[0].name if caps.media else ""
+
+
+def suggest_style(caps: Capabilities, media: str) -> str:
+    """As printers.validate picks it when none is given: color for a color printer, else thermal (black dots) for
+    labels and gray for paper."""
+    if caps.color:
+        return "color"
+    m = caps.find(media)
+    return "gray" if m is not None and media_layout(m) == "paper" else "thermal"
+
+
+def summary(caps: Capabilities) -> dict:
+    """What a printer said it has, for the walkthrough: its sizes (each with its plain label and how it's used),
+    color or black only, and the paper and style to pick first. Only what CUPS said: nothing is printed or set."""
+    media = suggest_media(caps)
+    return {
+        "media": [{"name": m.name, "label": m.label, "width_mm": m.width_mm, "height_mm": m.height_mm,
+                   "roll": m.roll, "default": m.default, "layout": media_layout(m)} for m in caps.media],
+        "color": caps.color,
+        "default_media": caps.default_media,
+        "resolution": caps.default_resolution,
+        "suggested_media": media,
+        "suggested_style": suggest_style(caps, media) if media else ("color" if caps.color else "thermal"),
+    }
+
+
 # --- sending --------------------------------------------------------------------------------------
 def roll_media(width_mm: float, length_mm: float) -> str:
     """The size of one label off a continuous roll, as CUPS takes a custom size."""

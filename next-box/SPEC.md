@@ -276,6 +276,17 @@ PDF for the printer. The other drivers stay as they are, as the advanced path.
   No CUPS at all: a problem (`sudo apt install cups`) only when a system printer needs it, else no line.
 - **CLI**, read only: `nextbox printers system` (queues, their sizes, and what can be added), `nextbox printers system
   --caps QUEUE` (the parsed capabilities; `--json` for both). A test print stays the confirmed Admin → Printers path.
+- **The screens** (Set up a printer, below, step 1's first choice): `GET /admin/printers/system` (`?refresh=1` for
+  Check again: the capabilities are read afresh) answers `{queues, can_be_added, why}`: each queue as `list_queues`
+  has it plus `caps` (`sysprint.summary`: its media with each one's label and `layout` roll/label/paper, `color`,
+  `suggested_media` and `suggested_style`) or `caps: null` with `why`; the printers `addable()` found with their
+  one-time command; `why` in plain words when CUPS isn't there or isn't running. `GET /admin/printers/system/{queue}`
+  reads one queue's capabilities again (Edit): 400 `sysprint.BAD_QUEUE` for a name that isn't a queue name (before
+  CUPS is asked), 404 for one this computer doesn't have. Both only ask CUPS (`lpstat`, `lpoptions`, `driverless`),
+  never run `lpadmin` or `lp`, and are for staff and Home admins only (`_may_look`, like discovery; 403 hosted).
+  The list is audited as `printer_system` with counts. `sysprint.suggest_media`: the printer's own default, else a
+  continuous roll, a one-size label, then Letter or A4; `suggest_style`: color for a color printer, else thermal
+  for labels and gray for paper (what `printers.validate` picks when no style is given).
 - Tests never run `lp`, `lpstat`, `lpoptions`, `lpadmin`, `lpinfo`, `ipptool` or `driverless`: conftest's
   `no_real_print_commands` fails any test that starts one (a stand-in script in the test's temp folder may run), and
   `no_real_cups` makes every test's computer one without CUPS unless it gives sysprint stand-in answers.
@@ -299,7 +310,20 @@ started printer step and Admin → Printers (**Add a printer**). **Edit** on a p
 values. Admin → Printers keeps the full form, collapsed, as **Advanced (type everything yourself)** (also linked from
 step 1, and from step 3 when editing). Who may add printers is unchanged (admins and staff; `_restricted` outside Home).
 One decision per screen in a dialog, phone-first, with Back and Next:
-1. **What kind of printer?** Brother label printer (QL / PT); another label printer (then which one: Zebra → `zpl`;
+1. **What kind of printer?** First (staff and Home admins), **A printer this computer can already print to
+   (recommended)**: a system printer (§14, System printers). Step 2 is **Pick the printer**: the computer's own
+   printers from `GET /admin/printers/system`, each with how it's reached (on the network, AirPrint, USB), what it
+   said it has ("62 mm roll, 62 × 100 mm, 29 × 90 mm · black only") or why it can't be used, and whether it's taking
+   jobs; exactly one usable printer is picked for you. Printers CUPS can see with no queue yet show the plain one-time
+   step (Ubuntu Settings → Printers → Add, or the `lpadmin` line to type) and **Check again**. Step 3 is **Paper and
+   style**: "Your printer says:" its sizes and color or black only, then **Which paper is in it?** (rolls and labels
+   first, the rest under More sizes; `suggested_media` picked) and **How should it print?** (Black dots only, Shades
+   of gray, Color only for a color printer; `suggested_style` picked). Then Name it (saved as `driver: "system"` with
+   `queue`, `media` and `style`: the sizes and dots come from CUPS) and Try it, unchanged: the test print still asks
+   "Send this to the printer?", and the troubleshooter goes back to Pick the printer or Paper and style. Edit on a
+   system printer opens Paper and style, read from the printer again (`GET /admin/printers/system/{queue}`). The
+   label and receipt printers below are under **Other printers (advanced)**; a household outside Home sees them as
+   before, without the system choice. The kinds: Brother label printer (QL / PT); another label printer (then which one: Zebra → `zpl`;
    TSC, Munbyn, iDPRT, Xprinter → `tspl`; a receipt printer → `escpos`; Dymo, Rollo or one set up on this computer →
    `cups`); a regular printer (no setup: it explains Print on paper, §21, and finishes); I don't have one yet (the
    same, and where to come back). Finishing those from Get started puts the printer step away.
@@ -900,6 +924,10 @@ Mopria) to a label printer: `width_mm` (default: the media of the printer it was
 own length, or by `height_mm` for one-size labels (`&width_mm=62&height_mm=100`: one page per label, split like a
 die-cut roll). 10–330 mm wide, 0 or 10–1200 mm long; any other `fit` is 400. Logged as `print_paper` with paper
 `label`. It works hosted too: nothing prints at the host.
+**Print from this device** (`app.js` `deviceLink`) opens it, next to every Print on paper and Save label image
+(results, Printed, Journal, a friend's note: `GET /notes/{id}/paper.pdf?fit=label`, the same sizes, 62 mm by default,
+logged as `note_paper` with paper `label` and nothing else). Only a link to a page: the person prints it with the
+phone's or computer's own Print. On a hosted Next Box it's the main (blue) print button, first in the row.
 
 **Save label image**, next to every Print on paper (results, Printed, Journal): `GET /printed/{id}/png?download=1`,
 the same owner-or-superadmin rule and no-store headers, sent as `attachment; filename="next-box-<id>.png"` (without
@@ -1587,7 +1615,8 @@ journal, friends and database (PostgreSQL through `DATABASE_URL`, copied from th
   printer already use do the printing. A system printer (§14) can't be added there, and doctor never asks CUPS.
   `POST /print/today {"source":"auto"}` answers 403 `jobs.AUTO_PRINT_HOSTED`, and `jobs.print_today` never claims the
   day's auto print when hosted.
-- **No home network.** `POST /admin/printers/discover` and `GET /admin/printers/media` answer 403
+- **No home network.** `POST /admin/printers/discover`, `GET /admin/printers/media` and `GET /admin/printers/system`
+  (and `/system/{queue}`) answer 403
   `jobs.NO_NETWORK_HOSTED` for everyone, staff included (one sentence: the host can't see your home network).
   `POST /admin/printers` and `PATCH /admin/printers/{id}` answer 403 `jobs.NO_PRINTER_HERE_HOSTED`;
   `GET /admin/printers/status` knocks on nothing. `can_add_printer` is false on `/status` and `/setup`.
