@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8123",
-    "test": "node --test test/logic.test.js test/tactics.test.js test/library.test.js",
-    "test:browser": "node test/browser.cjs"
+    "test": "node --test test/logic.test.js test/tactics.test.js test/library.test.js test/hosting.test.js",
+    "test:browser": "node test/browser.cjs",
+    "test:hosted": "node test/hosted.cjs",
+    "test:server": "cd server && python -m pytest -q"
   }
 }

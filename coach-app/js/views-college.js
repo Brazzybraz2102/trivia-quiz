@@ -1,5 +1,5 @@
 import * as L from './logic.js';
-import { head, btn, tag, chips, empty } from './ui.js';
+import { head, btn, tag, chips, empty, shareBtn, sharedTag } from './ui.js';
 const { html, fmt, when, money, TODAY } = L;
 
 const readCls = { Likely: 'ok', Borderline: 'warn', Unlikely: 'bad' };
@@ -22,12 +22,12 @@ export function scouting(s, ui) {
   const part = (t, v) => html`<section><h3>${t}</h3>${v ? html`<p class="pre">${v}</p>` : html`<p class="quiet">Not scouted yet.</p>`}</section>`;
   return html`${head('Scouting', 'One report per opponent, ready to share with the staff.', btn('Add opponent', 'opp'))}
   ${o ? html`<div class="tools">${chips(os.map(x => [x.id, x.name]), o.id, 'pick-opp')}</div>
-  <article class="report"><div class="head"><div><h2>${o.name}</h2><p>${[o.date && fmt(o.date), o.shape && `plays ${o.shape}`, o.record && `record ${o.record}`].filter(Boolean).join(', ')}</p><small>${o.seen || 'No viewings logged'}</small></div>${btn('Edit report', 'opp', o.id, 'ghost')}</div>
+  <article class="report"><div class="head"><div><h2>${o.name}</h2><p>${[o.date && fmt(o.date), o.shape && `plays ${o.shape}`, o.record && `record ${o.record}`].filter(Boolean).join(', ')}</p><small>${o.seen || 'No viewings logged'}</small>${sharedTag(o)}</div><div class="btns">${shareBtn('opps', o)}${btn('Edit report', 'opp', o.id, 'ghost')}</div></div>
   <div class="gameplan"><h3>Our game plan</h3>${o.plan ? html`<ul>${o.plan.split('\n').filter(Boolean).map(x => html`<li>${x}</li>`)}</ul>` : html`<p>Not written yet. Edit the report to add it.</p>`}</div>
   <div class="cols">${part('With the ball', o.ball)}${part('Without the ball', o.noball)}${part('Set pieces', o.sets)}${part('Players to know', o.keys)}</div></article>` : empty('No opponents yet', 'Add the next team you play.', 'opp', 'Add opponent')}`;
 }
 
-export const staff = s => html`${head('Staff', 'What each person does and what they would be able to open. Logins come in a later version.', btn('Add staff member', 'staff'))}
+export const staff = s => html`${head('Staff', L.HOSTED ? 'What each person does. Who can sign in, and what they can open, is under People.' : 'What each person does and what they would be able to open. Logins come in a later version.', btn('Add staff member', 'staff'))}
   <table class="stack"><thead><tr><th>Name</th><th>Role</th><th>Can open</th><th>Responsible for</th></tr></thead><tbody>${s.staff.map(p => html`<tr><td><button type="button" class="link" data-act="staff" data-id="${p.id}">${p.name}</button></td><td>${p.role}</td><td>${p.access}</td><td>${p.duties}</td></tr>`)}</tbody></table>`;
 
 export function contacts(s, ui) {

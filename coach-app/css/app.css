@@ -54,7 +54,7 @@ button.spot:hover .shirt{outline:3px solid #fff}
 .two{grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr))}
 .rows{list-style:none;padding:0;margin-top:8px}.rows li{display:flex;gap:14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.rows li>div{flex:1}
 .rows time{width:76px;flex:none;font-weight:600;font-variant-numeric:tabular-nums}.pos{width:44px}.res{white-space:nowrap}
-.tag{display:inline-block;border:1px solid;border-radius:99px;padding:1px 10px;font-size:14px;font-weight:600;white-space:nowrap}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.shirt.ok,.shirt.warn,.shirt.bad{color:var(--dk)}.kit.left .shirt.ok{color:#fff}
+.tag{display:inline-block;align-self:center;border:1px solid;border-radius:99px;padding:1px 10px;font-size:14px;font-weight:600;white-space:nowrap}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.shirt.ok,.shirt.warn,.shirt.bad{color:var(--dk)}.kit.left .shirt.ok{color:#fff}
 
 table{width:100%;border-collapse:collapse;margin-bottom:12px}th{text-align:left;font-weight:600;color:var(--soft);font-size:14px;padding:8px 12px 8px 0}td{padding:10px 12px 10px 0;border-top:1px solid var(--line);vertical-align:middle}
 .score{display:flex;align-items:center;gap:10px;padding:3px 0}.score span{width:45%}.score i{height:14px;background:var(--act)}.season{margin-bottom:36px}.season .figure{display:inline-block;min-width:110px}
@@ -126,3 +126,13 @@ dialog form{display:flex;flex-direction:column;max-height:calc(100dvh - 32px)}di
 .item{display:grid;align-content:space-between;gap:10px}.item>.ghost{justify-self:start}
 .picker{border:2px solid var(--act);border-radius:6px;padding:18px;display:grid;gap:14px;margin-top:18px}.picker .head{margin:0}.picker ul{list-style:none;margin:0;padding:0;display:grid}.picker li{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:14px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}.picker li small{display:block}.picker>.ghost{justify-self:start}.tagset small{color:inherit;opacity:.75}.tagset button{gap:7px}
 @media(max-width:700px){.picker{padding:14px 12px}.picker li{grid-template-columns:64px minmax(0,1fr) auto;gap:10px}.picker .mini-play{width:64px}}
+
+/* On a server: signing in, people and what players see */
+.gate #nav,.gate #top>:not(.brand){display:none!important}.gate main{grid-column:1/-1;margin:0 auto;max-width:460px}
+.signin{display:grid;gap:16px}.signin .err{margin:0}.signin .err:empty{display:none}.signin small{margin-top:4px}
+.qr{width:220px;background:#fff;border-radius:6px;image-rendering:pixelated}.codes,code{font:600 16px/1.7 ui-monospace,monospace;overflow-wrap:anywhere}.codes{background:var(--panel);padding:14px 18px;margin:0;border-radius:6px}
+#saved{font-size:14px;white-space:nowrap}#top #team,#top #season{max-width:190px}
+.sharing{align-items:center;margin-bottom:18px}
+.member .btns{justify-content:flex-end}.access{overflow-x:auto;margin-bottom:36px}.linkbox{display:grid;gap:10px}
+.stats2{display:flex;flex-wrap:wrap;gap:16px 36px;margin-bottom:28px}.filebox{display:grid;gap:8px;justify-items:start}.sect{margin-bottom:36px;max-width:75ch;display:grid;gap:12px;justify-items:start}.sect p{margin:0}
+@media(max-width:700px){#top #team,#top #season{max-width:104px;padding:8px}#saved{font-size:13px}body:has(#team:not([hidden])) .brand{font-size:23px}#top:has(#season) .bib span:last-child::first-letter{text-transform:uppercase}}

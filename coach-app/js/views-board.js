@@ -2,7 +2,7 @@ import * as L from './logic.js';
 import * as T from './tactics.js';
 import { field, lineSample, symbol, gearShape, VIEWS, GEAR } from './board.js';
 import * as B from './library.js';
-import { btn, chips } from './ui.js';
+import { btn, chips, shareBtn, sharedTag } from './ui.js';
 const { html, raw } = L;
 
 /** Who a token is: our side takes shirt numbers from the lineup for that formation. */
@@ -24,7 +24,7 @@ const styles = o => Object.entries(o).map(([k, x]) => [k, x.name]);
 const icon = body => raw(`<svg viewBox="-3 -3 6 6" class="field ic" aria-hidden="true">${body}</svg>`);
 
 /** Name, tags and the buttons every kind of drawing has. */
-export const top = (p, more = '') => html`<div class="head"><div><button type="button" class="link" data-act="close-play">All ${B.TABS[B.tabOf(p)].toLowerCase()}</button><h1>${p.name}</h1></div><div class="btns">${btn('Add to a session', 'to-session', p.id)}${btn('Rename', 'name-play', p.id, 'ghost')}${btn('Copy', 'dup-play', p.id, 'ghost')}${more}${btn('Delete', 'del-play', p.id, 'ghost danger')}</div></div>`;
+export const top = (p, more = '') => html`<div class="head"><div><button type="button" class="link" data-act="close-play">All ${B.TABS[B.tabOf(p)].toLowerCase()}</button><h1>${p.name}</h1>${sharedTag(p)}</div><div class="btns">${btn('Add to a session', 'to-session', p.id)}${shareBtn('boards', p)}${btn('Rename', 'name-play', p.id, 'ghost')}${btn('Copy', 'dup-play', p.id, 'ghost')}${more}${btn('Delete', 'del-play', p.id, 'ghost danger')}</div></div>`;
 export const tagPanel = (s, p) => html`<details open id="d-tags"><summary>Tags</summary>
   ${[['Where', B.WHERE], ['What for', B.TOPIC], ['Your tags', s.tags]].map(([n, list]) => (list.length ? html`<div><span class="lab">${n}</span><div class="chips" role="group" aria-label="${n}">${list.map(t => html`<button type="button" data-act="toggle-tag" data-id="${t}" aria-pressed="${p.tags.includes(t)}">${t}</button>`)}</div></div>` : ''))}
   <div class="newtag"><div class="field"><label for="new-tag">New tag</label><input id="new-tag" maxlength="30" data-enter="add-tag" placeholder="Such as Rainy day" autocomplete="off"></div>${btn('Add tag', 'add-tag', '', 'ghost')}</div>

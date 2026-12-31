@@ -1,5 +1,5 @@
 import * as L from './logic.js';
-import { head, btn, tag, chips, empty } from './ui.js';
+import { head, btn, tag, chips, empty, shareBtn, sharedTag } from './ui.js';
 import { library, tabs, picker } from './views-library.js';
 import { thumb } from './views-board.js';
 const { html, fmt, clock, when, TODAY } = L;
@@ -9,8 +9,8 @@ const last = (p, s) => L.shortName(p, s.players);
 const place = p => (p.also ? `${p.pos}, ${p.also}` : p.pos);
 const statusCls = { Available: 'ok', Limited: 'warn', Out: 'bad' };
 
-function pitch(s, editable) {
-  const name = editable ? s.lineup.shape : s.lineup.primary, shape = L.SHAPES[name], all = s.lineup.slots[name];
+export function pitch(s, editable, name = editable ? s.lineup.shape : s.lineup.primary) {
+  const shape = L.SHAPES[name], all = s.lineup.slots[name];
   return html`<div class="pitch" ${editable ? '' : html`aria-label="Starting eleven"`}>
     <svg viewBox="0 0 68 88" preserveAspectRatio="none" aria-hidden="true"><g><rect x="2" y="2" width="64" height="84"/><path d="M2 44H66M14 2V15H54V2M24 2V7H44V2M14 86V73H54V86M24 86V81H44V86"/><circle cx="34" cy="44" r="8"/></g></svg>
     ${shape.map(([pos, x, y], i) => {
@@ -58,7 +58,7 @@ export function roster(s, ui) {
   <div class="tools"><input id="q" type="search" placeholder="Find by name or number" aria-label="Find a player" value="${ui.q || ''}">${chips([['All', 'All'], ...L.POS.map(p => [p, p])], ui.pos, 'pos')}</div>
   ${list.length ? html`<table class="stack squad"><thead><tr><th>No.</th><th>Player</th><th>Position</th><th>Class</th><th>Availability</th>${stats ? html`<th>Played, started</th><th>Goals</th><th>Assists</th>` : html`<th>Attendance</th>`}</tr></thead><tbody>${list.map(p => {
     const a = L.attendance(p.id, s.events);
-    return html`<tr><td class="num">${p.num}</td><td><button type="button" class="link" data-act="player" data-id="${p.id}">${p.name}</button><small class="brief">${place(p)}, ${p.year}${stats ? `, ${p.gp || 0} played, ${p.g || 0} G, ${p.a || 0} A` : a === null ? '' : `, ${a}% attendance`}</small>${p.town ? html`<small>${p.town}</small>` : ''}${p.note ? html`<small>${p.note}</small>` : ''}</td><td>${place(p)}</td><td>${p.year}</td>
+    return html`<tr><td class="num">${p.num}</td><td><button type="button" class="link" data-act="player" data-id="${p.id}">${p.name}</button><small class="brief">${place(p)}, ${p.year}${stats ? `, ${p.gp || 0} played, ${p.g || 0} G, ${p.a || 0} A` : a === null ? '' : `, ${a}% attendance`}</small>${p.town ? html`<small>${p.town}</small>` : ''}${p.note ? html`<small>${p.note}</small>` : ''}${p.private ? html`<small><b>Head coach only:</b> ${p.private}</small>` : ''}</td><td>${place(p)}</td><td>${p.year}</td>
     <td><select class="st ${statusCls[p.status]}" id="st-${p.id}" data-change="status" data-id="${p.id}" aria-label="Availability for ${p.name}">${['Available', 'Limited', 'Out'].map(o => html`<option ${o === p.status ? html`selected` : ''}>${o}</option>`)}</select>${p.status !== 'Available' && p.back ? html`<small>Back ${fmt(p.back)}</small>` : ''}</td>${stats ? html`<td>${p.gp || 0}, ${p.gs || 0}</td><td>${p.gaa != null ? '' : p.g || 0}${p.gaa != null ? `${p.gaa} against avg` : ''}</td><td>${p.gaa != null ? `${p.sv} saves` : p.a || 0}</td>` : html`<td>${a === null ? 'None yet' : a + '%'}</td>`}</tr>`;
   })}</tbody></table>` : s.players.length ? html`<p class="quiet">No player matches. Clear the search or pick another position.</p>` : empty('No players yet', 'Add your first player to start the roster.', 'player', 'Add player')}`;
 }
@@ -82,6 +82,7 @@ export function lineup(s) {
   const gaps = issues.filter(([, a, b]) => !a || a.status === 'Out' || !b || b.status === 'Out');
   const rest = s.players.filter(p => !used.has(p.id));
   return html`${head('Lineup', 'Tap a position to choose the starter and the backup. Each formation keeps its own eleven.', chips(Object.keys(L.SHAPES).sort((a, b) => (b === s.lineup.primary) - (a === s.lineup.primary)).map(k => [k, k === s.lineup.primary ? `${k}, primary` : k]), s.lineup.shape, 'shape'))}
+  ${s.lineup.guess ? html`<div class="notice">This lineup is a guess from last season\u2019s starts. Check each position.${btn('It\u2019s right now', 'lineup-ok', '', 'line')}</div>` : ''}${L.HOSTED?.staff ? html`<div class="btns sharing">${shareBtn('lineup', s.lineup)}${sharedTag(s.lineup)}</div>` : ''}
   <div class="board">${pitch(s, true)}<div>
     ${s.lineup.shape !== s.lineup.primary ? html`<div class="setp">${btn(`Make ${s.lineup.shape} our primary`, 'primary', '', 'ghost')}<small>Your primary shows on the Today screen.</small></div>` : ''}
     <h2>Needs a decision</h2>${gaps.length ? html`<ul class="rows">${gaps.map(([pos, a, b]) => html`<li><b class="pos">${pos}</b><div>${!a ? 'No starter' : a.status === 'Out' ? `${a.name} is out` : !b ? `No backup for ${a.name}` : `Backup ${b.name} is out`}</div></li>`)}</ul>` : html`<p class="quiet">Every position has an available starter and backup.</p>`}
@@ -94,7 +95,7 @@ export function practice(s, ui) {
   const total = pl && L.minutes(pl), over = pl && total - (+pl.target || 0);
   return html`${head('Practice plans', 'Fill a session from your drills and see where the time goes.', btn('New plan', 'plan'))}${tabs('sessions')}
   ${pl ? html`<div class="tools">${chips(s.plans.slice().sort((a, b) => a.date.localeCompare(b.date)).map(p => [p.id, `${fmt(p.date)}: ${p.title}`]), pl.id, 'pick-plan')}</div>
-  <section class="plan"><div class="head"><div><h2>${pl.title}</h2><p>${pl.focus}</p></div><div class="btns">${btn('Copy plan', 'dup-plan', pl.id, 'ghost')}${btn('Edit details', 'plan', pl.id, 'ghost')}</div></div>
+  <section class="plan"><div class="head"><div><h2>${pl.title}</h2><p>${pl.focus}</p>${sharedTag(pl)}</div><div class="btns">${shareBtn('plans', pl)}${btn('Copy plan', 'dup-plan', pl.id, 'ghost')}${btn('Edit details', 'plan', pl.id, 'ghost')}</div></div>
   <p><b class="figure">${total}</b> of ${pl.target} minutes planned${over > 0 ? html`. <b class="late">${over} over</b>` : over < 0 ? `. ${-over} left` : ''}</p>
   <ol class="blocks">${pl.blocks.map((b, i) => html`<li><span class="min" style="--h:${Math.max(48, b.min * 3.2)}px"><b>${b.min}</b> min</span><div><button type="button" class="link" data-act="block" data-id="${i}">${b.name}</button><small>${b.note}</small></div>${(d => (d ? html`<button type="button" class="mini-play" data-act="open-play" data-id="${d.id}" aria-label="Open the play ${d.name}">${thumb(s, d)}</button>` : btn('Save to drills', 'keep-block', i, 'ghost')))(s.boards.find(x => x.id === b.play))}<span class="btns"><button type="button" class="ghost" data-act="up" data-id="${i}" aria-label="Move ${b.name} up" ${i ? '' : html`disabled`}>Up</button><button type="button" class="ghost" data-act="down" data-id="${i}" aria-label="Move ${b.name} down" ${i < pl.blocks.length - 1 ? '' : html`disabled`}>Down</button></span></li>`)}</ol>${ui.picking ? picker(s, ui, pl) : html`<div class="btns">${btn('Add drills', 'pick-open')}${btn('Add a plain block', 'block', '', 'ghost')}</div>`}</section>`
   : empty('No practice plans', 'Start with the next session on your schedule.', 'plan', 'New plan')}`;

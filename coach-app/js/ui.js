@@ -1,4 +1,4 @@
-import { html } from './logic.js';
+import { html, HOSTED } from './logic.js';
 
 const dlg = () => document.getElementById('dlg');
 
@@ -16,12 +16,14 @@ const control = (f, v) => {
 export const field = (f, v) => html`<div class="field ${f.wide || f.type === 'area' ? 'wide' : ''} ${f.type === 'check' ? 'check' : ''}"><label for="f-${f.k}">${f.label}</label>${control(f, v)}${f.hint ? html`<small>${f.hint}</small>` : ''}</div>`;
 
 /** One dialog for every add and edit. check(values) may return a message that blocks saving. */
-export function openForm({ title, fields, value = {}, save, del, check, extra = '', saveLabel = 'Save' }) {
+export function openForm({ title, fields, value = {}, save, del, check, extra = '', saveLabel = 'Save', locked = !!HOSTED?.readonly }) {
+  if (locked) del = null;
   const d = dlg();
   d.innerHTML = String(html`<form method="dialog" novalidate><header><h2 id="dlg-t">${title}</h2><button type="button" class="ghost" data-close>Close</button></header>
     <div class="body"><div class="fields">${fields.map(f => field(f, value[f.k]))}</div>${extra}<p class="err" role="alert"></p></div>
-    <footer>${del ? html`<button type="button" class="ghost danger" data-del>Delete</button>` : ''}<button class="primary">${saveLabel}</button></footer></form>`);
+    <footer>${del ? html`<button type="button" class="ghost danger" data-del>Delete</button>` : ''}${locked ? '' : html`<button class="primary">${saveLabel}</button>`}</footer></form>`);
   const form = d.querySelector('form');
+  if (locked) for (const el of form.querySelectorAll('.fields :is(input,select,textarea)')) el.disabled = true;
   const err = m => { d.querySelector('.err').textContent = m; };
   d.querySelector('[data-close]').onclick = () => d.close();
   if (del) d.querySelector('[data-del]').onclick = () => { d.close(); del(); };
@@ -56,3 +58,6 @@ export const head = (title, sub, ...btns) => html`<div class="head"><div><h1>${t
 export const btn = (label, act, id = '', cls = 'primary') => html`<button type="button" class="${cls}" data-act="${act}" data-id="${id}">${label}</button>`;
 export const tag = (text, cls = '') => html`<span class="tag ${cls}">${text}</span>`;
 export const chips = (items, on, act) => html`<div class="chips" role="group">${items.map(([v, t]) => html`<button type="button" data-act="${act}" data-id="${v}" aria-pressed="${String(v) === String(on)}">${t}</button>`)}</div>`;
+/** On a server: lets players see one session, drawing, report or the lineup. */
+export const shareBtn = (kind, rec) => (HOSTED?.staff && !HOSTED.readonly ? html`<button type="button" class="ghost" data-act="share" data-id="${kind}:${rec.id || ''}" aria-pressed="${!!rec.shared}">${rec.shared ? 'Stop sharing with players' : 'Share with players'}</button>` : '');
+export const sharedTag = rec => (HOSTED?.staff && rec.shared ? tag('Players can see this', 'ok') : '');

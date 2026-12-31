@@ -7,7 +7,11 @@ export const active = (() => {
 })();
 
 // The demo is pinned to mid-season so matches, applications and gear are all live.
-export const TODAY = active?.today || '2026-10-13';
+// Running on a server with accounts, `HOSTED` holds the person, their team and what they may do (js/host.js).
+export let HOSTED = null;
+export let TODAY = active?.today || '2026-10-13';
+/** Called once, before the app itself loads. */
+export const hostWith = h => { HOSTED = h; TODAY = h.today; };
 export const ROSTER_CAP = 28; // Division I women's soccer, schools covered by the House settlement
 
 export const LEVELS = [
@@ -38,7 +42,7 @@ export const startState = (sample, program) => (program ? { ...sample, ...progra
 const rank = id => LEVELS.findIndex(l => l.id === id);
 export const has = (level, moduleId) => {
   const m = MODULES.find(x => x.id === moduleId);
-  return !!m && rank(level) >= rank(m.from);
+  return !!m && rank(level) >= rank(m.from) && (!HOSTED || HOSTED.open(moduleId));
 };
 
 export const POS = ['GK', 'DEF', 'MID', 'FWD'];
@@ -173,6 +177,8 @@ export const uid = () => 'x' + Math.random().toString(36).slice(2, 10);
 // Dates are plain YYYY-MM-DD strings, read as local days.
 const day = d => { const [y, m, n] = d.split('-').map(Number); return new Date(y, m - 1, n); };
 export const fmt = (d, o = { weekday: 'short', month: 'short', day: 'numeric' }) => (d ? day(d).toLocaleDateString('en-US', o) : '');
+export const plusDays = (d, n) => { const x = day(d); x.setDate(x.getDate() + n); return iso(x); };
+export const iso = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 export const daysTo = d => Math.round((day(d) - day(TODAY)) / 864e5);
 export const when = d => { const n = daysTo(d); return n === 0 ? 'Today' : n === 1 ? 'Tomorrow' : n === -1 ? 'Yesterday' : fmt(d); };
 export const clock = t => { if (!t) return ''; const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; };

@@ -10,57 +10,69 @@ import { who } from './views-board.js';
 import * as team from './views-team.js';
 import * as college from './views-college.js';
 import * as admin from './views-admin.js';
-const { html, TODAY, uid } = L;
+import * as host from './views-host.js';
+import * as member from './views-member.js';
+import { preview, nextSeason, exampleSet, demoState } from './importer.js';
+const { html, TODAY, uid } = L, H = L.HOSTED;
 
-const VIEWS = { ...team, ...college, profile: admin.profile, feedback: admin.feedback, plans: admin.plans };
-const EXTRA = [{ id: 'profile', name: 'Profile' }, { id: 'feedback', name: 'Feedback' }, { id: 'plans', name: 'Plans' }];
+const VIEWS = H && !H.staff ? { ...member.views, account: host.account, feedback: admin.feedback } : { ...team, ...college, profile: admin.profile, feedback: admin.feedback, plans: admin.plans, ...(H ? host.views : {}) };
+const EXTRA = H ? H.extra : [{ id: 'profile', name: 'Profile' }, { id: 'feedback', name: 'Feedback' }, { id: 'plans', name: 'Plans' }];
+const modules = () => (H && !H.staff ? member.modules(s) : L.MODULES.filter(m => L.has(s.level, m.id)));
 const $ = id => document.getElementById(id);
 let s = load();
 let route = 'home';
 let warned = false;
 const ui = { pos: 'All', type: 'All', gear: 'All', rpos: 'All', ctype: 'All', fb: 'All', q: '' };
 
-const screenName = () => [...L.MODULES, ...EXTRA].find(m => m.id === route).name;
+const screenName = () => [...modules(), ...EXTRA].find(m => m.id === route)?.name || 'Touchline';
 
 function render() {
   stop?.(); stop = null;
   const a = document.activeElement, keep = a?.closest?.('#main') && (a.id ? `#${CSS.escape(a.id)}` : a.dataset.tok ? `[data-tok="${a.dataset.tok}"]` : a.dataset.act ? `[data-act="${a.dataset.act}"][data-id="${CSS.escape(a.dataset.id ?? '')}"]` : null);
   const shut = [...document.querySelectorAll('#main details:not([open])')].map(d => d.id);
-  const mods = L.MODULES.filter(m => L.has(s.level, m.id));
-  const link = m => html`<a href="#${m.id}" ${m.id === route ? html`aria-current="page"` : ''}>${m.name}${m.id === 'feedback' && s.feedback.length ? ` (${s.feedback.length})` : ''}</a>`;
+  const mods = modules();
+  const link = m => html`<a href="#${m.id}" ${m.id === route ? html`aria-current="page"` : ''}>${m.name}${m.id === 'feedback' && s.feedback.length && !(H && !H.staff) ? ` (${s.feedback.length})` : ''}</a>`;
   $('nav').innerHTML = String(html`${mods.map(link)}<hr>${EXTRA.map(link)}`);
-  $('level').value = s.level;
-  const note = L.active?.notes?.[route];
+  if (!H) $('level').value = s.level;
+  const note = H?.preview ? `This is what a ${H.role} sees. Nothing can be changed here.` : H?.readonly ? 'This season is finished, so it can be read but not changed.' : L.active?.notes?.[route];
   const box = note ? html`<p class="notice">${note}</p>` : '', view = VIEWS[route](s, ui);
-  $('main').innerHTML = String(route === 'home' ? html`${view}${box}` : html`${box}${view}`);
-  $('who').textContent = s.profile.name;
+  $('main').innerHTML = String(route === 'home' && !H?.preview && !H?.readonly ? html`${view}${box}` : html`${box}${view}`);
+  $('who').textContent = H ? H.me.name : s.profile.name; if (H?.role === 'assistant') assistantView();
   document.title = `${screenName()} - Touchline`;
   for (const id of shut) if ($(id)) $(id).open = false;
   const play = $('board') && curPlay();
-  if (play) mount($('board'), { play, i: ui.step, opts: boardOpts(play), change: fn => changePlay(p => { const at = B.spotOf(p).join(); fn(p); if (p.kind === 'set' && ui.step === 0 && B.spotOf(p).join() !== at) B.retag(p); }), select: id => { ui.sel = id; render(); }, busy: () => !!stop });
+  if (play && !(H && (!H.staff || H.readonly))) mount($('board'), { play, i: ui.step, opts: boardOpts(play), change: fn => changePlay(p => { const at = B.spotOf(p).join(); fn(p); if (p.kind === 'set' && ui.step === 0 && B.spotOf(p).join() !== at) B.retag(p); }), select: id => { ui.sel = id; render(); }, busy: () => !!stop });
   if ($('map')) $('map').onclick = e => { if (!e.target.closest('.mk')) { ui.spot = pointOn($('map'), e).map((v, k) => Math.round(Math.min([68, 105][k], Math.max(0, v)))); render(); } };
   if (keep) $('main').querySelector(keep)?.focus({ preventScroll: true });
 }
 let stop = null; // ends the running animation
 const curPlay = () => s.boards.find(b => b.id === ui.play);
 const boardOpts = p => ({ edit: true, sel: ui.sel, who: who(s, p), runSolid: s.runSolid });
+/** Take away what the server would refuse an assistant. */
+function assistantView() {
+  for (const b of $('main').querySelectorAll('[data-act=recruit][data-id=""],[data-act=profile],[data-act=staff]')) { if (b.classList.contains('link')) b.replaceWith(b.textContent); else b.remove(); }
+  for (const c of $('main').querySelectorAll('.card[draggable]')) c.draggable = false;
+}
+const still = () => { if (H?.readonly) toast('This can be read but not changed.'); return !!H?.readonly; };
 /** Every edit to a play goes through here so it can be undone. */
 function changePlay(fn) {
+  if (still()) return;
   const p = curPlay();
   (ui.hist ??= []).push({ p: structuredClone(p), step: ui.step });
   if (ui.hist.length > 60) ui.hist.shift();
   commit(() => fn(p));
 }
 /** Save typing without a redraw. */
-function quiet(fn) { const p = curPlay(); (ui.hist ??= []).push({ p: structuredClone(p), step: ui.step || 0 }); fn(p); persist(); document.querySelector('[data-act=undo-play]').disabled = false; }
+function quiet(fn) { if (still()) return; const p = curPlay(); (ui.hist ??= []).push({ p: structuredClone(p), step: ui.step || 0 }); fn(p); persist(); document.querySelector('[data-act=undo-play]').disabled = false; }
 function openPlay(id) { const p = s.boards.find(b => b.id === id); if (!p) return; Object.assign(ui, { tab: B.tabOf(p), play: id, step: 0, sel: null, hist: [] }); if (route === 'practice') { render(); scrollTo(0, 0); } else location.hash = 'practice'; }
-const addPlay = p => { const x = { id: uid(), ...p }; s.boards.push(x); persist(); openPlay(x.id); return x; };
+const addPlay = p => { if (still()) return; const x = { id: uid(), ...p }; s.boards.push(x); persist(); openPlay(x.id); return x; };
 function persist() {
   $('toast').hidden = true; // an older Undo would also take back whatever came after it
   if (!save(s) && !warned) { warned = true; toast('This browser is blocking storage, so changes will be lost when you close the page.'); }
 }
-function commit(fn, msg) { fn(s); persist(); render(); if (msg) toast(msg); }
+function commit(fn, msg) { if (still()) return; fn(s); persist(); render(); if (msg) toast(msg); }
 function commitUndo(fn, msg) {
+  if (still()) return;
   const before = structuredClone(s);
   fn(s); persist(); render();
   toast(msg, () => { s = before; persist(); render(); });
@@ -68,17 +80,19 @@ function commitUndo(fn, msg) {
 function go() {
   const id = location.hash.slice(1) || 'home';
   ui.locked = null;
-  if (EXTRA.some(m => m.id === id) || L.has(s.level, id)) route = id;
+  ui.got = {};
+  if (EXTRA.some(m => m.id === id) || modules().some(m => m.id === id)) route = id;
+  else if (H) route = 'home';
   else { ui.locked = L.MODULES.find(m => m.id === id) || null; route = ui.locked ? 'plans' : 'home'; }
-  closeDialog(); render(); scrollTo(0, 0);
+  closeDialog(); render(); scrollTo(0, 0); H?.seen(route);
   document.querySelector('#nav [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 
 /** Standard add or edit for a record in list `key`. */
-function edit(key, id, { noun, fields, blank = {}, check, after, extra, remove, title = v => v.name || v.title || v.item }) {
+function edit(key, id, { noun, fields, blank = {}, check, after, extra, remove, locked, title = v => v.name || v.title || v.item }) {
   const cur = s[key].find(x => x.id === id);
   openForm({
-    title: cur ? title(cur) : `Add ${noun}`, fields, value: cur || blank, extra,
+    title: cur ? title(cur) : `Add ${noun}`, fields, value: cur || blank, extra, ...(locked ? { locked } : {}),
     check: v => check?.(v, cur),
     save: v => commit(() => { const rec = cur || { id: uid(), ...blank }; Object.assign(rec, v); if (!cur) s[key].push(rec); after?.(rec); }, cur ? 'Saved' : `Added ${title(v)}`),
     del: cur && (() => commitUndo(() => (remove ? remove(id) : (s[key] = s[key].filter(x => x.id !== id))), `Deleted ${title(cur)}`)),
@@ -108,7 +122,7 @@ const ACT = {
   shape: id => commit(() => L.setShape(s, id)),
 
   player: id => edit('players', id, { noun: 'player', blank: { status: 'Available', year: 'Fr', pos: 'MID', foot: 'Right', aid: 0, back: '', note: '' }, remove: x => L.removePlayer(s, x),
-    fields: [F('name', 'Name', 'text', { req: true, wide: true }), F('num', 'Shirt number', 'text', { req: true }), sel('pos', 'Position', L.POS), sel('also', 'Also plays', [['', 'Nowhere else'], ...L.POS]), sel('year', 'Class', L.YEARS), sel('foot', 'Preferred foot', ['Right', 'Left', 'Both']), sel('status', 'Availability', ['Available', 'Limited', 'Out']), F('back', 'Expected back', 'date'), F('town', 'Hometown'), F('note', 'Coaching notes', 'area', { hint: 'Leave out medical details.' })],
+    fields: [F('name', 'Name', 'text', { req: true, wide: true }), F('num', 'Shirt number', 'text', { req: true }), sel('pos', 'Position', L.POS), sel('also', 'Also plays', [['', 'Nowhere else'], ...L.POS]), sel('year', 'Class', L.YEARS), sel('foot', 'Preferred foot', ['Right', 'Left', 'Both']), sel('status', 'Availability', ['Available', 'Limited', 'Out']), F('back', 'Expected back', 'date'), F('town', 'Hometown'), F('note', 'Coaching notes', 'area', { hint: H ? 'Every coach can read this. Leave out medical details.' : 'Leave out medical details.' }), ...(H?.head ? [F('private', 'Head coach only', 'area', { hint: 'Assistants, players and parents never see this.' })] : [])],
     check: (v, cur) => { if (!/^\d{1,2}$/.test(v.num)) return 'Use a shirt number from 0 to 99.'; const o = s.players.find(p => String(p.num) === v.num && p !== cur); return o ? `${o.name} already wears ${v.num}.` : ''; } }),
 
   event: id => edit('events', id, { noun: 'event', blank: { type: 'Practice', date: TODAY, start: '16:30', end: '18:00', result: '' },
@@ -204,13 +218,13 @@ const ACT = {
 
   gear: id => edit('gear', id, { noun: 'item', blank: { cond: 'Good', holder: '', due: '' }, title: v => `${v.item} ${v.tag}`.trim(),
     fields: [F('item', 'Item', 'text', { req: true, wide: true }), F('tag', 'Tag or number'), F('size', 'Size or count'), sel('cond', 'Condition', ['Good', 'Worn', 'Repair'])] }),
-  'gear-out': id => openForm({ title: 'Check out', saveLabel: 'Check out', value: { due: '2026-11-20' }, fields: [sel('holder', 'Player', s.players.map(p => [p.id, `${p.num} ${p.name}`]), { wide: true }), F('due', 'Due back', 'date', { req: true })],
+  'gear-out': id => openForm({ title: 'Check out', saveLabel: 'Check out', value: { due: H ? L.plusDays(TODAY, 30) : '2026-11-20' }, fields: [sel('holder', 'Player', s.players.map(p => [p.id, `${p.num} ${p.name}`]), { wide: true }), F('due', 'Due back', 'date', { req: true })],
     check: v => (v.holder ? '' : 'Add a player first.'), save: v => commit(() => Object.assign(s.gear.find(g => g.id === id), v), 'Checked out') }),
   'gear-in': id => commitUndo(() => Object.assign(s.gear.find(g => g.id === id), { holder: '', due: '' }), 'Returned to the shelf'),
 
   recruit: id => {
     const r = s.recruits.find(x => x.id === id);
-    edit('recruits', id, { noun: 'recruit', blank: { grad: 2027, pos: 'MID', rating: 3, stage: 'Watching', read: 'Not sent', next: '', nextDate: '', gpa: '', log: [] }, after: x => { ui.grad = x.grad; },
+    edit('recruits', id, { noun: 'recruit', locked: H?.role === 'assistant', blank: { grad: +TODAY.slice(0, 4) + 1, pos: 'MID', rating: 3, stage: 'Watching', read: 'Not sent', next: '', nextDate: '', gpa: '', log: [] }, after: x => { ui.grad = x.grad; },
       fields: [F('name', 'Name', 'text', { req: true, wide: true }), sel('stage', 'Stage', L.STAGES), F('grad', 'High school class', 'number', { req: true, min: 2026, max: 2035, step: 1 }), sel('pos', 'Position', L.POS), sel('rating', 'Soccer rating', [1, 2, 3, 4, 5].map(n => [n, `${n} of 5`])), F('club', 'Club'), F('town', 'Hometown'), F('gpa', 'GPA', 'number', { min: 0, max: 5, step: 0.01 }), sel('read', 'Admissions read', ['Not sent', 'Likely', 'Borderline', 'Unlikely']), F('next', 'Next step', 'text', { wide: true }), F('nextDate', 'By', 'date'), F('note', 'Evaluation', 'area')],
       extra: r ? html`<section class="log"><div class="head"><h3>Contacts</h3><button type="button" class="ghost" data-act="log" data-id="${r.id}">Log a contact</button></div>${r.log.length ? html`<ul class="rows">${r.log.slice().sort((a, b) => b.date.localeCompare(a.date)).map(l => html`<li><time>${L.fmt(l.date, { month: 'short', day: 'numeric' })}</time><div><b>${l.type}</b><small>${l.by}${l.text ? ': ' + l.text : ''}</small></div></li>`)}</ul>` : html`<p class="quiet">None recorded.</p>`}</section>` : '' });
   },
@@ -242,6 +256,10 @@ const ACT = {
     form.elements.text.oninput = e => set(e.target.value);
     form.elements.text.focus();
   },
+  share: id => { const [k, i] = id.split(':'), r = k === 'lineup' ? s.lineup : s[k].find(x => x.id === i), n = r.name || r.title || 'the lineup'; commitUndo(() => { r.shared = !r.shared; }, r.shared ? `Players can no longer see ${n}` : `Players can see ${n} now${k === 'plans' ? ', with its drawings' : ''}`); },
+  'lineup-ok': () => commitUndo(() => { delete s.lineup.guess; }, 'Lineup confirmed'),
+  post: id => edit('posts', id, { noun: 'announcement', blank: { to: 'players', by: H?.me.name, at: TODAY }, fields: [F('title', 'Title', 'text', { req: true, wide: true }), sel('to', 'Who sees it', [['players', 'Players'], ['parents', 'Parents'], ['everyone', 'Players and parents'], ['staff', 'Coaches only']], { wide: true }), F('text', 'Message', 'area', { rows: 6, req: true })] }),
+  'open-plan': id => { ui.plan = id; ui.play = null; render(); }, 'close-plan': () => { ui.plan = null; ui.play = null; render(); }, 'open-shared': id => { Object.assign(ui, { play: id, step: 0, sel: null }); render(); scrollTo(0, 0); },
   'del-note': id => commitUndo(() => { s.feedback = s.feedback.filter(f => f.id !== id); }, 'Note deleted'),
   copy: async () => { const box = $('copybox'); try { await navigator.clipboard.writeText(box.value); toast('Copied. Paste it into an email or message.'); } catch { box.focus(); box.select(); toast('Press copy on your keyboard: the notes are selected.'); } },
   reset: () => commitUndo(() => { const keep = s; s = start(); s.level = keep.level; s.feedback = keep.feedback; }, 'Sample restored. Your feedback was kept.'),
@@ -255,7 +273,9 @@ function setLevel(id) {
   toast(`Viewing as ${L.LEVELS.find(l => l.id === id).name}`);
 }
 
+if (H) Object.assign(ACT, host.actions({ get s() { return s; }, ui, F, sel, render, commitUndo, still, nextSeason, exampleSet, demoState }));
 const LIVE = {
+  'import-file': (_, v, el) => { const f = el.files[0]; el.value = ''; if (f) host.importFile(f, s, preview, (...a) => { commitUndo(...a); paint(); }); }, 'log-find': (_, v) => { ui.logq = v; render(); },
   drill: (k, v, el) => { if (!el.validity.valid) { toast(`Check ${el.labels[0].textContent.toLowerCase()}: ${el.validationMessage}`); el.value = curPlay()[k] || ''; return; } quiet(p => { p[k] = el.type === 'number' ? +v || '' : v.trim(); }); },
   'rule-set': (id, v) => setRules(id.slice(5), v), 'free-points': (_, v) => quiet(p => { p.points = v.trim(); }),
   'set-spot': (_, v) => { ui.spot = v ? v.split(',').map(Number) : null; render(); },
@@ -297,11 +317,21 @@ document.addEventListener('drop', e => {
   const st = e.target.closest('[data-drop]')?.dataset.drop, r = s.recruits.find(x => x.id === dragged);
   if (!st || !r) return;
   e.preventDefault(); dragged = null;
+  if (H?.role === 'assistant') { toast('The head coach moves recruits. You can log contacts.'); return; }
   if (r.stage !== st) commitUndo(() => { r.stage = st; }, `${r.name} moved to ${st}`);
 });
-for (const mode of ['light', 'dark']) for (const [k, v] of Object.entries(L.active?.theme?.[mode] || {})) document.documentElement.style.setProperty(`--${k}-${mode}`, v);
-if (L.active?.theme) document.documentElement.classList.add('themed');
-$('level').innerHTML = String(html`${L.LEVELS.map(l => html`<option value="${l.id}">${l.name}</option>`)}`);
-$('level').onchange = e => setLevel(e.target.value);
+/** The team's own colors, when it has them. */
+function paint() {
+  const theme = L.active?.theme || s.profile.theme;
+  for (const mode of ['light', 'dark']) for (const [k, v] of Object.entries(theme?.[mode] || {})) if (/^[a-z-]{1,12}$/.test(k) && /^#[0-9a-f]{6}$/i.test(v)) document.documentElement.style.setProperty(`--${k}-${mode}`, v);
+  if (theme) document.documentElement.classList.add('themed');
+}
+paint();
+if (!H) {
+  $('level').innerHTML = String(html`${L.LEVELS.map(l => html`<option value="${l.id}">${l.name}</option>`)}`);
+  $('level').onchange = e => setLevel(e.target.value);
+}
+H?.attach({ busy: () => !!stop || $('dlg').open || ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) && !!document.activeElement.closest('#main'), toast,
+  replace: next => { s = next; ui.hist = []; $('toast').hidden = true; if (ui.play && !curPlay()) ui.play = null; paint(); render(); }, now: () => s });
 addEventListener('hashchange', go);
 go();
