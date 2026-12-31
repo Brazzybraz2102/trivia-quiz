@@ -35,6 +35,11 @@ test('bringing in a season twice changes nothing the second time', () => {
   assert.deepEqual(s.profile.theme.light, TEAM); assert.ok(p.lines.some(l => l.includes('1\u20130\u20131')));
   assert.equal(preview(FILE, s).total, 0);
 });
+test('a file with colors updates a team that was brought in without them, and nothing else', () => {
+  const s = blank(); preview({ ...FILE, theme: undefined }, s).apply(s); s.players[2].note = 'Keep'; const before = structuredClone(s), p = preview(FILE, s);
+  assert.equal(p.total, 1); assert.ok(p.lines.includes('The team\u2019s colors')); p.apply(s); assert.deepEqual(s.profile.theme.dark, TEAM);
+  delete s.profile.theme; assert.deepEqual(s, before); preview(FILE, s).apply(s); assert.equal(preview(FILE, s).total, 0);
+});
 test('an incomplete set of team colors is left out', () => {
   const s = blank(); preview({ ...FILE, theme: { light: { act: '#123456' }, dark: TEAM } }, s).apply(s); assert.equal(s.profile.theme, undefined);
 });

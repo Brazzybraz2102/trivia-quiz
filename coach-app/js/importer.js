@@ -38,14 +38,16 @@ export function preview(file, s) {
     total += add + change; lines.push(`${names[k]}: ${[[add, 'new'], [change, 'changed'], [rows.length - add - change, 'already here']].filter(([n]) => n).map(([n, t]) => `${n} ${t}`).join(', ') || 'none in the file'}`);
   }
   if (lineup) { total++; lines.push(`A ${f.formation} lineup${lineup.guess ? ', marked as a guess to check' : ''}`); } else if (f) lines.push('Your lineup stays as it is');
+  const both = { light: colors(file.theme?.light), dark: colors(file.theme?.dark) };
+  const theme = Object.values(both).every(c => COLORS.every(k => c[k])) ? both : null; // a partial set would leave parts of the screen unreadable
+  if (theme && !['light', 'dark'].every(m => COLORS.every(k => s.profile.theme?.[m]?.[k] === theme[m][k]))) { total++; lines.push('The team\u2019s colors'); }
   const r = tally(events); lines.push(`Record ${r.w}\u2013${r.l}\u2013${r.t}, goals ${r.gf}\u2013${r.ga}. Check this against what you know.`);
   return { lines, total, apply(s) {
     for (const [k, rows] of Object.entries(groups)) for (const row of rows) { const i = s[k].findIndex(x => x.id === row.id); if (i < 0) s[k].push(row); else s[k][i] = row; }
     if (lineup) s.lineup = lineup;
     if (t.name && !had) s.team = str(t.name, 80);
     Object.assign(s.profile, { conference: s.profile.conference || str(t.conference), field: s.profile.field || str(t.home_field), source: str(file.source || file.about, 600) });
-    const theme = { light: colors(file.theme?.light), dark: colors(file.theme?.dark) };
-    if (Object.values(theme).every(c => COLORS.every(k => c[k]))) s.profile.theme = theme; // a partial set would leave parts of the screen unreadable
+    if (theme) s.profile.theme = theme;
     const head = list(file.staff).find(x => /head/i.test(x.title)); if (head && !s.profile.name) Object.assign(s.profile, { name: str(head.name, 80), title: str(head.title, 80) });
   } };
 }
