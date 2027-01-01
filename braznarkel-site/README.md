@@ -10,3 +10,11 @@ The homepage, for people trying the apps. Plain files, no build. `netlify.toml` 
 
 Considered and left out: a page aimed at companies (wrong reader for now), and adding Touchline to the December
 draft (its look was too close to many other sites).
+
+## Putting it live
+
+1. Netlify project `braznarkel`. Upload only the page's files (`index.html`, `style.css`, `site.js`, `play.js`,
+   `icon.svg`, `netlify.toml`, `fonts/`).
+2. In Netlify, Domain management: add `braznarkel.com`; `www.braznarkel.com` comes with it.
+3. In Cloudflare DNS: `A` record `@` to `75.2.60.5`, and `CNAME` record `www` to `braznarkel.netlify.app`, both
+   "DNS only" (grey cloud). Leave `nextbox`, `touchline` and any mail records alone.
