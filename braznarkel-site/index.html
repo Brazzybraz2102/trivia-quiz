@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Braznarkel</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Small, useful things I'm building: Next Box prints your to-do list, and Touchline runs a soccer team. Both are in beta, by invitation.">
+<meta property="og:title" content="Braznarkel">
+<meta property="og:description" content="Small, useful things I'm building: Next Box prints your to-do list, and Touchline runs a soccer team.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Braznarkel</h1>
+  <p>Small, useful things I’m building. Two are ready to try.</p>
+  <nav aria-label="On this page"><a href="#next-box">Next Box</a><a href="#touchline">Touchline</a><a href="#getting-in">Getting in</a></nav>
+</header>
+<main>
+  <div class="apps">
+    <section id="next-box" aria-labelledby="nb">
+      <div class="art printer">
+        <div class="body" aria-hidden="true"><i></i></div>
+        <form class="ticket" aria-label="A sample Next Box ticket. Try ticking things off.">
+          <p class="day" id="day">Tuesday</p>
+          <label>Pay water bill<input type="checkbox" id="t1" checked></label>
+          <label>Call dentist<input type="checkbox" id="t2"></label>
+          <label>Water plants<input type="checkbox" id="t3"></label>
+          <label>Order filters<input type="checkbox" id="t4"></label>
+          <p class="left" id="left" role="status">3 left today</p>
+        </form>
+      </div>
+      <div class="say">
+        <h2 id="nb">Next Box</h2>
+        <p>Your to-do list, printed. A label printer turns today’s tasks into a short ticket, plus stickers you can put where the task happens. Tick things off, snap a photo, and your list updates.</p>
+        <p>Built for brains that forget what they can’t see. Works with Todoist, Google, Microsoft and Notion.</p>
+        <a class="go" href="https://nextbox.braznarkel.com/app/">Open Next Box</a>
+      </div>
+    </section>
+    <section id="touchline" aria-labelledby="tl">
+      <div class="art">
+        <svg id="field" viewBox="-3 -4 74 62" role="img" aria-label="A play moving on half a soccer field: the yellow team overlaps down the wing and crosses."></svg>
+        <div class="bar"><button type="button" id="play">Play it again</button><p id="note"></p></div>
+      </div>
+      <div class="say">
+        <h2 id="tl">Touchline</h2>
+        <p>One place for a soccer coach to run the team. Draw plays that move, build practice from your own drills, set the lineup, and keep the roster, schedule and scouting together.</p>
+        <p>Assistants, players and parents each see only what’s meant for them.</p>
+        <a class="go" href="https://touchline.braznarkel.com/">Sign in to Touchline</a>
+      </div>
+    </section>
+  </div>
+  <section id="getting-in" aria-labelledby="gi">
+    <h2 id="gi">Getting in</h2>
+    <ol>
+      <li><b>Get an invite</b>Both apps are in beta, so they’re by invitation. I send those out. On Touchline, players and parents get theirs from their coach.</li>
+      <li><b>Sign in</b>Open the link or use the code you were sent, and choose a password.</li>
+      <li><b>Keep it handy</b>On a phone, add the page to your home screen so it’s one tap away.</li>
+    </ol>
+    <p class="tell">Something broken or confusing? Use the feedback button inside the app. That’s the most useful thing you can do for a beta.</p>
+  </section>
+</main>
+<footer><b>Braznarkel</b><a href="https://nextbox.braznarkel.com/app/">Next Box</a><a href="https://touchline.braznarkel.com/">Touchline</a></footer>
+<script src="play.js"></script>
+<script src="site.js"></script>
+</body>
+</html>
